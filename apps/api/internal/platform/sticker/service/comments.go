@@ -6,14 +6,13 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"uuid"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/pkg/communityclient"
 	"kun-galgame-sticker-api/pkg/errors"
 	"kun-galgame-sticker-api/pkg/perm"
 	"kun-galgame-sticker-api/pkg/userclient"
-
-	"github.com/google/uuid"
 )
 
 const (
@@ -32,7 +31,7 @@ func (s *Service) PackComments(
 	after string,
 	v Viewer,
 ) (*dto.CommentPage, *errors.AppError) {
-	pack, appErr := s.visiblePack(packID, v)
+	pack, appErr := s.visiblePack(ctx, packID, v)
 	if appErr != nil {
 		return nil, appErr
 	}
@@ -167,7 +166,7 @@ func (s *Service) AddComment(
 	body string,
 	replyTo int64,
 ) (*dto.Comment, *errors.AppError) {
-	pack, appErr := s.visiblePack(packID, v)
+	pack, appErr := s.visiblePack(ctx, packID, v)
 	if appErr != nil {
 		return nil, appErr
 	}

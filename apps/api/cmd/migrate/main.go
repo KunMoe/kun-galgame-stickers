@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"flag"
 	"log/slog"
 	"os"
@@ -11,10 +12,10 @@ import (
 	"kun-galgame-sticker-api/pkg/logger"
 
 	"github.com/golang-migrate/migrate/v4"
-	"github.com/golang-migrate/migrate/v4/database/postgres"
+	"github.com/golang-migrate/migrate/v4/database/pgx/v5"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/joho/godotenv"
-	_ "github.com/lib/pq"
 )
 
 func main() {
@@ -33,20 +34,20 @@ func main() {
 	}
 	logger.Init(cfg.Server.Mode)
 
-	db, err := sql.Open("postgres", database.SanitizeDSN(cfg.Database.URL))
+	db, err := sql.Open("pgx", database.SanitizeDSN(cfg.Database.URL))
 	if err != nil {
 		slog.Error("open db", "error", err)
 		os.Exit(1)
 	}
 	defer db.Close()
 
-	driver, err := postgres.WithInstance(db, &postgres.Config{})
+	driver, err := pgx.WithInstance(db, &pgx.Config{})
 	if err != nil {
 		slog.Error("migrate driver", "error", err)
 		os.Exit(1)
 	}
 
-	m, err := migrate.NewWithDatabaseInstance("file://"+*path, "postgres", driver)
+	m, err := migrate.NewWithDatabaseInstance("file://"+*path, "pgx5", driver)
 	if err != nil {
 		slog.Error("migrate", "error", err)
 		os.Exit(1)
@@ -71,7 +72,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if runErr != nil && runErr != migrate.ErrNoChange {
+	if runErr != nil && !errors.Is(runErr, migrate.ErrNoChange) {
 		slog.Error("migrate run", "error", runErr)
 		os.Exit(1)
 	}

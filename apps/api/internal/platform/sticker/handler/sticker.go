@@ -2,137 +2,121 @@ package handler
 
 import (
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
+	"kun-galgame-sticker-api/internal/platform/sticker/service"
 	"kun-galgame-sticker-api/pkg/errors"
+	"kun-galgame-sticker-api/pkg/request"
 	"kun-galgame-sticker-api/pkg/response"
-
-	"github.com/gofiber/fiber/v3"
 )
 
-func (h *Handler) GetSticker(c fiber.Ctx) error {
-	id, appErr := uuidParam(c, "stickerId")
+func (h *Handler) GetSticker(r *http.Request) (any, *errors.AppError) {
+	id, appErr := uuidParam(r, "stickerId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	sticker, appErr := h.svc.GetSticker(id, viewer(c))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, sticker)
+	return h.svc.GetSticker(r.Context(), id, viewer(r))
 }
 
-func (h *Handler) DownloadSticker(c fiber.Ctx) error {
-	id, appErr := uuidParam(c, "stickerId")
+func (h *Handler) DownloadSticker(w http.ResponseWriter, r *http.Request) {
+	id, appErr := uuidParam(r, "stickerId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		response.Error(w, appErr)
+		return
 	}
-	sticker, appErr := h.svc.StickerForDownload(id, viewer(c))
+	sticker, appErr := h.svc.StickerForDownload(r.Context(), id, viewer(r))
 	if appErr != nil {
-		return response.Error(c, appErr)
+		response.Error(w, appErr)
+		return
 	}
-	body, size, appErr := h.svc.OpenImage(c.Context(), sticker.ImageHash)
+	body, size, appErr := h.svc.OpenImage(r.Context(), sticker.ImageHash)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		response.Error(w, appErr)
+		return
 	}
-	// No defer Close here: fasthttp reads the stream after this handler
-	// returns and closes it itself. Closing early sent an empty response.
-	h.svc.BumpDownload(sticker.PackID)
-	c.Set(fiber.HeaderContentType, "image/webp")
-	c.Set(fiber.HeaderContentDisposition,
-		fmt.Sprintf(`attachment; filename="%s.webp"`, sticker.ID))
+	defer body.Close()
+	h.svc.BumpDownload(r.Context(), sticker.PackID)
+
+	w.Header().Set("Content-Type", "image/webp")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.webp"`, sticker.ID))
 	if size > 0 {
-		return c.SendStream(body, int(size))
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	}
-	return c.SendStream(body)
+	if _, err := io.Copy(w, body); err != nil {
+		slog.Warn("sticker download", "sticker", sticker.ID, "error", err)
+	}
 }
 
-func (h *Handler) UploadImage(c fiber.Ctx) error {
-	packID, appErr := uuidParam(c, "packId")
+func (h *Handler) UploadImage(r *http.Request) (any, *errors.AppError) {
+	packID, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	header, err := c.FormFile("file")
+	// FormFile keeps up to 32 MiB in memory, which is above the server's body
+	// limit, so an upload never touches the container's disk.
+	file, header, err := r.FormFile("file")
 	if err != nil {
-		return response.Error(c, errors.ErrInvalidParams("a multipart file field is required"))
-	}
-	file, err := header.Open()
-	if err != nil {
-		return response.Error(c, errors.ErrInvalidParams("could not read the uploaded file"))
+		if request.TooLarge(err) {
+			return nil, errors.ErrFileTooLarge(service.MaxUploadBytes)
+		}
+		return nil, errors.ErrInvalidParams("a multipart file field is required")
 	}
 	defer file.Close()
-
-	result, appErr := h.svc.UploadImage(
-		c.Context(), packID, viewer(c), header.Filename, file, header.Size,
-	)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, result)
+	return h.svc.UploadImage(r.Context(), packID, viewer(r), header.Filename, file, header.Size)
 }
 
-func (h *Handler) AddSticker(c fiber.Ctx) error {
-	packID, appErr := uuidParam(c, "packId")
+func (h *Handler) AddSticker(r *http.Request) (any, *errors.AppError) {
+	packID, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	req, appErr := parseBody[dto.CreateStickerRequest](c)
+	req, appErr := request.JSON[dto.CreateStickerRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	sticker, appErr := h.svc.AddSticker(c.Context(), packID, viewer(c), req)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, sticker)
+	return h.svc.AddSticker(r.Context(), packID, viewer(r), req)
 }
 
-func (h *Handler) PatchSticker(c fiber.Ctx) error {
-	packID, appErr := uuidParam(c, "packId")
+func (h *Handler) PatchSticker(r *http.Request) (any, *errors.AppError) {
+	packID, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	stickerID, appErr := uuidParam(c, "stickerId")
+	stickerID, appErr := uuidParam(r, "stickerId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	req, appErr := parseBody[dto.PatchStickerRequest](c)
+	req, appErr := request.JSON[dto.PatchStickerRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	sticker, appErr := h.svc.PatchSticker(c.Context(), packID, stickerID, viewer(c), req)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, sticker)
+	return h.svc.PatchSticker(r.Context(), packID, stickerID, viewer(r), req)
 }
 
-func (h *Handler) DeleteSticker(c fiber.Ctx) error {
-	packID, appErr := uuidParam(c, "packId")
+func (h *Handler) DeleteSticker(r *http.Request) (any, *errors.AppError) {
+	packID, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	stickerID, appErr := uuidParam(c, "stickerId")
+	stickerID, appErr := uuidParam(r, "stickerId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	if appErr := h.svc.DeleteSticker(packID, stickerID, viewer(c)); appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, nil)
+	return nil, h.svc.DeleteSticker(r.Context(), packID, stickerID, viewer(r))
 }
 
-func (h *Handler) ReorderStickers(c fiber.Ctx) error {
-	packID, appErr := uuidParam(c, "packId")
+func (h *Handler) ReorderStickers(r *http.Request) (any, *errors.AppError) {
+	packID, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	req, appErr := parseBody[dto.ReorderRequest](c)
+	req, appErr := request.JSON[dto.ReorderRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	if appErr := h.svc.Reorder(packID, viewer(c), req.StickerIDs); appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, nil)
+	return nil, h.svc.Reorder(r.Context(), packID, viewer(r), req.StickerIDs)
 }

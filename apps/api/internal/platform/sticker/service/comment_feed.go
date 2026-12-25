@@ -4,14 +4,13 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"uuid"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/internal/platform/sticker/model"
 	"kun-galgame-sticker-api/pkg/communityclient"
 	"kun-galgame-sticker-api/pkg/errors"
 	"kun-galgame-sticker-api/pkg/userclient"
-
-	"github.com/google/uuid"
 )
 
 const (
@@ -35,20 +34,18 @@ const (
 // packRefs turns comment anchors back into packs. Only published packs come
 // back: a comment on a draft or a retired pack has no page to open, and listing
 // it would advertise something the reader cannot reach.
-func (s *Service) packRefs(anchorIDs []string) (map[string]dto.CommentPackRef, error) {
-	if len(anchorIDs) == 0 {
-		return nil, nil
-	}
-	// An anchor that is not a uuid cannot be one of this site's packs, and
-	// leaving it in makes `id IN (…)` fail for the whole batch rather than for
-	// the one row.
-	ids := make([]string, 0, len(anchorIDs))
+func (s *Service) packRefs(ctx context.Context, anchorIDs []string) (map[string]dto.CommentPackRef, error) {
+	// An anchor that is not a uuid cannot be one of this site's packs.
+	ids := make([]uuid.UUID, 0, len(anchorIDs))
 	for _, raw := range anchorIDs {
-		if _, ok := parseUUID(raw); ok {
-			ids = append(ids, raw)
+		if id, ok := parseUUID(raw); ok {
+			ids = append(ids, id)
 		}
 	}
-	rows, err := s.packs.ByIDs(ids)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.repo.ListPacksByIDs(ctx, ids)
 	if err != nil {
 		// Every row is keyed on this lookup, so swallowing it would empty the
 		// feed. An empty feed is a statement about the site; this is a database
@@ -62,7 +59,7 @@ func (s *Service) packRefs(anchorIDs []string) (map[string]dto.CommentPackRef, e
 			coverIDs = append(coverIDs, *row.CoverStickerID)
 		}
 	}
-	covers, err := s.stickers.ByIDs(coverIDs)
+	covers, err := s.repo.StickersByID(ctx, coverIDs)
 	if err != nil {
 		// A row without its cover still reads; without its pack it does not.
 		slog.Warn("comment feed cover lookup failed", "count", len(coverIDs), "error", err)
@@ -73,7 +70,7 @@ func (s *Service) packRefs(anchorIDs []string) (map[string]dto.CommentPackRef, e
 		if row.Status != model.PackPublished {
 			continue
 		}
-		ref := dto.CommentPackRef{ID: row.ID.String(), Title: decodeML(row.Title)}
+		ref := dto.CommentPackRef{ID: row.ID.String(), Title: row.Title.NonEmpty()}
 		if row.CoverStickerID != nil {
 			if cover, ok := covers[*row.CoverStickerID]; ok {
 				_, ref.CoverThumbURL = s.urls(cover.ImageHash)
@@ -97,7 +94,7 @@ func (s *Service) feedItems(ctx context.Context, posts []communityclient.FeedPos
 		anchorIDs = append(anchorIDs, row.Thread.AnchorID)
 		authorIDs = append(authorIDs, row.Post.AuthorID)
 	}
-	packs, err := s.packRefs(anchorIDs)
+	packs, err := s.packRefs(ctx, anchorIDs)
 	if err != nil {
 		return nil, err
 	}

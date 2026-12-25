@@ -6,7 +6,7 @@ import (
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/internal/platform/sticker/model"
-	"kun-galgame-sticker-api/internal/platform/sticker/repository"
+	"kun-galgame-sticker-api/internal/platform/sticker/repository/db"
 )
 
 func TestFaceRatingSpeaksCatalogVocabulary(t *testing.T) {
@@ -70,10 +70,8 @@ func TestFaceIDsAreStrings(t *testing.T) {
 		t.Errorf("author id = %s, want a decimal string", got)
 	}
 
-	character := characterRowDTO(repository.CharacterRow{CatalogCharacterID: 7935, CatalogWorkID: ptr(int64(12))})
+	character := characterRowDTO(db.ListCharactersRow{CharacterID: 7935, WorkID: 12})
 	if character.ID != "7935" || character.Work.ID != "12" {
 		t.Errorf("character row = %q / %q, want 7935 / 12", character.ID, character.Work.ID)
 	}
 }
-
-func ptr[T any](v T) *T { return &v }

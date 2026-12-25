@@ -1,18 +1,21 @@
 package repository_test
 
 import (
+	"context"
+	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"uuid"
 
+	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/internal/platform/sticker/model"
 	"kun-galgame-sticker-api/internal/platform/sticker/repository"
+	"kun-galgame-sticker-api/internal/platform/sticker/repository/db"
 
-	"github.com/google/uuid"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // These tests need a throwaway database with the migrations applied:
@@ -22,60 +25,103 @@ import (
 //	STICKER_TEST_DSN=<test dsn> go test ./internal/platform/sticker/repository/
 //
 // Without STICKER_TEST_DSN they skip, so `go test ./...` stays green on a
-// machine with no database.
-func testDB(t *testing.T) *gorm.DB {
+// machine with no database. CI sets KUN_REQUIRE_TEST_DB, because there a skip
+// would be a green job that tested nothing.
+func testRepo(t *testing.T) *repository.Repository {
 	t.Helper()
 	dsn := os.Getenv("STICKER_TEST_DSN")
 	if dsn == "" {
+		if os.Getenv("KUN_REQUIRE_TEST_DB") != "" {
+			t.Fatal("KUN_REQUIRE_TEST_DB is set but STICKER_TEST_DSN is not")
+		}
 		t.Skip("set STICKER_TEST_DSN to run repository tests")
 	}
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger:                 logger.Discard,
-		SkipDefaultTransaction: true,
-	})
+	pool, err := pgxpool.New(t.Context(), dsn)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	return db
+	t.Cleanup(pool.Close)
+	return repository.New(pool)
 }
 
-func newPack(t *testing.T, db *gorm.DB) *model.Pack {
+const testOwner = 4242
+
+func newPack(t *testing.T, repo *repository.Repository, title string) db.Pack {
 	t.Helper()
-	pack := &model.Pack{
-		OwnerUID: 4242,
-		Status:   model.PackDraft,
-		Title:    []byte(`{"zh-cn":"test"}`),
-	}
-	if err := repository.NewPackRepo(db).Create(pack); err != nil {
+	pack, err := repo.CreatePack(t.Context(), db.CreatePackParams{
+		OwnerUID:        testOwner,
+		Title:           model.MultilingualText{"zh-cn": title},
+		Description:     model.MultilingualText{},
+		SearchText:      title,
+		CatalogWorkName: model.MultilingualText{},
+	})
+	if err != nil {
 		t.Fatalf("create pack: %v", err)
 	}
-	t.Cleanup(func() { db.Delete(&model.Pack{}, "id = ?", pack.ID) })
+	// The test's own context is cancelled before cleanups run.
+	t.Cleanup(func() { _ = repo.RemovePack(context.Background(), pack.ID) })
 	return pack
 }
 
-func sticker() *model.Sticker {
-	return &model.Sticker{ImageHash: strings.Repeat("a", 64)}
+func reload(t *testing.T, repo *repository.Repository, id uuid.UUID) db.Pack {
+	t.Helper()
+	pack, err := repo.GetPack(t.Context(), id)
+	if err != nil {
+		t.Fatalf("reload pack: %v", err)
+	}
+	return pack
 }
 
-// Positions are unique per pack and used to be handed out by max(position)+1
-// with no lock, so two simultaneous uploads picked the same number and the
-// second insert died on the unique index.
+func sticker(packID uuid.UUID) db.CreateStickerParams {
+	empty := model.MultilingualText{}
+	return db.CreateStickerParams{
+		PackID: packID, ImageHash: strings.Repeat("a", 64),
+		Game: empty, CharacterName: empty, CatalogWorkName: empty, CatalogCharacterName: empty,
+	}
+}
+
+func appendStickers(t *testing.T, repo *repository.Repository, packID uuid.UUID, n int) []uuid.UUID {
+	t.Helper()
+	ids := make([]uuid.UUID, 0, n)
+	for range n {
+		row, err := repo.AppendSticker(t.Context(), sticker(packID), 100)
+		if err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		ids = append(ids, row.ID)
+	}
+	return ids
+}
+
+func order(t *testing.T, repo *repository.Repository, packID uuid.UUID) []uuid.UUID {
+	t.Helper()
+	byPack, err := repo.StickersByPack(t.Context(), packID)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	ids := make([]uuid.UUID, 0, len(byPack[packID]))
+	for i, row := range byPack[packID] {
+		if row.Position != i+1 {
+			t.Fatalf("position %d at index %d, want %d", row.Position, i, i+1)
+		}
+		ids = append(ids, row.ID)
+	}
+	return ids
+}
+
 func TestAppendIsSafeUnderConcurrency(t *testing.T) {
-	db := testDB(t)
-	pack := newPack(t, db)
-	repo := repository.NewStickerRepo(db)
+	repo := testRepo(t)
+	pack := newPack(t, repo, "test")
 
 	const workers = 12
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
-	wg.Add(workers)
 	for range workers {
-		go func() {
-			defer wg.Done()
-			if _, err := repo.Append(pack.ID, sticker(), 100); err != nil {
+		wg.Go(func() {
+			if _, err := repo.AppendSticker(t.Context(), sticker(pack.ID), 100); err != nil {
 				errs <- err
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)
@@ -83,98 +129,177 @@ func TestAppendIsSafeUnderConcurrency(t *testing.T) {
 		t.Fatalf("concurrent append: %v", err)
 	}
 
-	rows, err := repo.ListByPack(pack.ID)
-	if err != nil {
-		t.Fatalf("list: %v", err)
+	stored := order(t, repo, pack.ID)
+	if len(stored) != workers {
+		t.Fatalf("stored %d stickers, want %d", len(stored), workers)
 	}
-	if len(rows) != workers {
-		t.Fatalf("stored %d stickers, want %d", len(rows), workers)
-	}
-	for i, row := range rows {
-		if row.Position != i+1 {
-			t.Fatalf("position %d at index %d, want %d", row.Position, i, i+1)
-		}
-	}
-
-	fresh, err := repository.NewPackRepo(db).Get(pack.ID)
-	if err != nil {
-		t.Fatalf("reload pack: %v", err)
-	}
+	fresh := reload(t, repo, pack.ID)
 	if fresh.StickerCount != workers {
-		t.Fatalf("sticker_count = %d, want %d", fresh.StickerCount, workers)
+		t.Errorf("sticker_count = %d, want %d", fresh.StickerCount, workers)
+	}
+	if fresh.CoverStickerID == nil || *fresh.CoverStickerID != stored[0] {
+		t.Errorf("cover = %v, want the first sticker %s", fresh.CoverStickerID, stored[0])
 	}
 }
 
 func TestAppendRefusesPastTheLimit(t *testing.T) {
-	db := testDB(t)
-	pack := newPack(t, db)
-	repo := repository.NewStickerRepo(db)
+	repo := testRepo(t)
+	pack := newPack(t, repo, "test")
+	appendStickers(t, repo, pack.ID, 3)
 
-	for range 3 {
-		if _, err := repo.Append(pack.ID, sticker(), 3); err != nil {
-			t.Fatalf("append: %v", err)
-		}
-	}
-	_, err := repo.Append(pack.ID, sticker(), 3)
-	if !repository.IsStickerLimit(err) {
+	if _, err := repo.AppendSticker(t.Context(), sticker(pack.ID), 3); !errors.Is(err, repository.ErrStickerLimit) {
 		t.Fatalf("append past the limit returned %v, want the limit error", err)
 	}
 }
 
 func TestReorder(t *testing.T) {
-	db := testDB(t)
-	pack := newPack(t, db)
-	repo := repository.NewStickerRepo(db)
-
-	var ids []uuid.UUID
-	for range 3 {
-		row := sticker()
-		if _, err := repo.Append(pack.ID, row, 10); err != nil {
-			t.Fatalf("append: %v", err)
-		}
-		ids = append(ids, row.ID)
-	}
+	repo := testRepo(t)
+	pack := newPack(t, repo, "test")
+	ids := appendStickers(t, repo, pack.ID, 3)
 
 	reversed := []uuid.UUID{ids[2], ids[1], ids[0]}
-	if err := repo.Reorder(pack.ID, reversed); err != nil {
+	if err := repo.ReorderStickers(t.Context(), pack.ID, reversed); err != nil {
 		t.Fatalf("reorder: %v", err)
 	}
-	rows, err := repo.ListByPack(pack.ID)
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	for i, row := range rows {
-		if row.ID != reversed[i] {
-			t.Fatalf("position %d holds %s, want %s", i+1, row.ID, reversed[i])
-		}
+	if got := order(t, repo, pack.ID); !slices.Equal(got, reversed) {
+		t.Fatalf("order = %v, want %v", got, reversed)
 	}
 
-	if err := repo.Reorder(pack.ID, ids[:2]); !repository.IsReorderMismatch(err) {
-		t.Fatalf("short reorder list returned %v, want a mismatch error", err)
-	}
-	if err := repo.Reorder(pack.ID, []uuid.UUID{ids[0], ids[1], uuid.New()}); !repository.IsReorderMismatch(err) {
-		t.Fatalf("reorder with a foreign id returned %v, want a mismatch error", err)
+	for name, bad := range map[string][]uuid.UUID{
+		"short":     ids[:2],
+		"foreign":   {ids[0], ids[1], uuid.New()},
+		"duplicate": {ids[0], ids[1], ids[1]},
+	} {
+		if err := repo.ReorderStickers(t.Context(), pack.ID, bad); !errors.Is(err, repository.ErrReorderMismatch) {
+			t.Errorf("%s list returned %v, want a mismatch error", name, err)
+		}
 	}
 }
 
-func TestDeleteKeepsTheCountInSync(t *testing.T) {
-	db := testDB(t)
-	pack := newPack(t, db)
-	repo := repository.NewStickerRepo(db)
+// Deleting the cover used to save the pack as it was read before the delete,
+// which put the old sticker_count back.
+func TestRemovingTheCoverPromotesTheNextSticker(t *testing.T) {
+	repo := testRepo(t)
+	pack := newPack(t, repo, "test")
+	ids := appendStickers(t, repo, pack.ID, 2)
 
-	row := sticker()
-	if _, err := repo.Append(pack.ID, row, 10); err != nil {
-		t.Fatalf("append: %v", err)
+	if err := repo.RemoveSticker(t.Context(), pack.ID, ids[0]); err != nil {
+		t.Fatalf("remove: %v", err)
 	}
-	if err := repo.Delete(pack.ID, row.ID); err != nil {
-		t.Fatalf("delete: %v", err)
+	fresh := reload(t, repo, pack.ID)
+	if fresh.StickerCount != 1 || fresh.CoverStickerID == nil || *fresh.CoverStickerID != ids[1] {
+		t.Fatalf("count %d cover %v, want 1 and %s", fresh.StickerCount, fresh.CoverStickerID, ids[1])
 	}
-	fresh, err := repository.NewPackRepo(db).Get(pack.ID)
-	if err != nil {
-		t.Fatalf("reload: %v", err)
+
+	if err := repo.RemoveSticker(t.Context(), pack.ID, ids[1]); err != nil {
+		t.Fatalf("remove last: %v", err)
 	}
-	if fresh.StickerCount != 0 {
-		t.Fatalf("sticker_count = %d after delete, want 0", fresh.StickerCount)
+	if fresh = reload(t, repo, pack.ID); fresh.StickerCount != 0 || fresh.CoverStickerID != nil {
+		t.Fatalf("count %d cover %v, want an empty coverless pack", fresh.StickerCount, fresh.CoverStickerID)
+	}
+	if err := repo.RemoveSticker(t.Context(), pack.ID, ids[1]); !errors.Is(err, repository.ErrNotFound) {
+		t.Fatalf("removing it twice returned %v, want not found", err)
+	}
+}
+
+func TestSetPackTags(t *testing.T) {
+	repo := testRepo(t)
+	pack := newPack(t, repo, "test")
+	appendStickers(t, repo, pack.ID, 1)
+	if err := repo.PublishPack(t.Context(), pack.ID); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+
+	slugs := func() []string {
+		byPack, err := repo.TagsByPack(t.Context(), []uuid.UUID{pack.ID})
+		if err != nil {
+			t.Fatalf("tags: %v", err)
+		}
+		out := []string{}
+		for _, tag := range byPack[pack.ID] {
+			if tag.PackCount != 1 {
+				t.Errorf("%s: pack_count = %d, want 1", tag.Slug, tag.PackCount)
+			}
+			out = append(out, tag.Slug)
+		}
+		return out
+	}
+
+	if err := repo.SetPackTags(t.Context(), pack.ID, []string{"Rw Test B", "rw test a", "RW test b", "!!!"}); err != nil {
+		t.Fatalf("set tags: %v", err)
+	}
+	if got := slugs(); !slices.Equal(got, []string{"rw-test-a", "rw-test-b"}) {
+		t.Fatalf("tags = %v", got)
+	}
+	if err := repo.SetPackTags(t.Context(), pack.ID, []string{"rw test a"}); err != nil {
+		t.Fatalf("replace tags: %v", err)
+	}
+	if got := slugs(); !slices.Equal(got, []string{"rw-test-a"}) {
+		t.Fatalf("tags after replacing = %v", got)
+	}
+	if err := repo.SetPackTags(t.Context(), pack.ID, nil); err != nil {
+		t.Fatalf("clear tags: %v", err)
+	}
+	if got := slugs(); len(got) != 0 {
+		t.Fatalf("tags after clearing = %v", got)
+	}
+}
+
+// ListPacks picks its order at run time, and CountPacks repeats its filter.
+func TestListPacksSortsAndCounts(t *testing.T) {
+	repo := testRepo(t)
+	a, b := newPack(t, repo, "rwlist 100% a"), newPack(t, repo, "rwlist 100x b")
+	for range 2 {
+		if err := repo.BumpPackDownload(t.Context(), a.ID); err != nil {
+			t.Fatalf("bump: %v", err)
+		}
+	}
+	for _, pack := range []db.Pack{a, b} {
+		if err := repo.PublishPack(t.Context(), pack.ID); err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+	}
+	if err := repo.SetPackSearchText(t.Context(), db.SetPackSearchTextParams{ID: a.ID, SearchText: a.SearchText}); err != nil {
+		t.Fatalf("touch: %v", err)
+	}
+
+	list := func(search, sort string) []uuid.UUID {
+		filter := db.CountPacksParams{
+			Statuses: []int16{model.PackPublished}, OwnerUID: repository.OrNull(testOwner),
+			SearchPattern: repository.Contains(search),
+		}
+		total, err := repo.CountPacks(t.Context(), filter)
+		if err != nil {
+			t.Fatalf("count: %v", err)
+		}
+		rows, err := repo.ListPacks(t.Context(), db.ListPacksParams{
+			Statuses: filter.Statuses, OwnerUID: filter.OwnerUID, SearchPattern: filter.SearchPattern,
+			Sort: sort, RowLimit: 50,
+		})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		if int(total) != len(rows) {
+			t.Errorf("%q: counted %d, listed %d", search, total, len(rows))
+		}
+		ids := []uuid.UUID{}
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		return ids
+	}
+
+	for sort, want := range map[string][]uuid.UUID{
+		dto.SortNew:     {b.ID, a.ID},
+		dto.SortHot:     {a.ID, b.ID},
+		dto.SortUpdated: {a.ID, b.ID},
+	} {
+		if got := list("rwlist", sort); !slices.Equal(got, want) {
+			t.Errorf("sort %s = %v, want %v", sort, got, want)
+		}
+	}
+	if got := list("100%", dto.SortNew); !slices.Equal(got, []uuid.UUID{a.ID}) {
+		t.Errorf("a literal %% matched %v, want only %s", got, a.ID)
 	}
 }
 

@@ -66,14 +66,14 @@ Telegram にも同じセットを同期しています。1 セット 80 枚（�
 | -------- | --------------------------------------------------------------------------------------------- |
 | フロント | [Nuxt 4](https://nuxt.com/) + [KunUI](https://ui.kungal.com/)（`apps/web`）                   |
 | i18n     | `@nuxtjs/i18n` — 既定は中国語、`/en` 英語、`/ja` 日本語                                       |
-| API      | [Go Fiber](https://gofiber.io/) v3（`apps/api`）                                              |
-| DB       | PostgreSQL（`kungalgame_sticker`）、GORM。SQL マイグレーションは `apps/api/migrations`        |
+| API      | Go 標準ライブラリ `net/http`（`apps/api`）                                                   |
+| DB       | PostgreSQL（`kungalgame_sticker`）、[sqlc](https://sqlc.dev/) + pgx。マイグレーションは `apps/api/migrations` |
 | 認証     | 鯤 OAuth（PKCE、confidential client、RFC 6749 / 6750 / 7009）                                 |
 | デプロイ | Docker イメージ → GHCR → [Dokploy](https://dokploy.com/)、`sticker.kungal.com`                |
 
 ## 開発
 
-Node 24、pnpm 11、Go 1.26 が必要です。`.env.example` を `.env` にコピーし、`KUN_DATABASE_URL` と OAuth secret を入れてください。
+Node 24、pnpm 11、Go 1.27 が必要です。`.env.example` を `.env` にコピーし、`KUN_DATABASE_URL` と OAuth secret を入れてください。
 
 ```bash
 pnpm install
@@ -87,7 +87,7 @@ pnpm run lint
 
 ## デプロイ
 
-本番は共有 `dokploy-network` 上の常駐 2 コンテナ：`web`（Nitro）と `sticker-api`（Fiber）。毎回の compose `up` でワンショット `migrate` が先に走り、成功してから API が起動します（kungal / moyu / infra と同じ。手作業の migrate は不要）。Traefik は `sticker.kungal.com/api` を `sticker-api:9421` に、それ以外を `web:3000` に回します。CI は `svelte-kit` ブランチへの push で `sticker-web` / `sticker-api` / `sticker-migrate` をビルドします。
+本番は共有 `dokploy-network` 上の常駐 2 コンテナ：`web`（Nitro）と `sticker-api`（Go）。毎回の compose `up` でワンショット `migrate` が先に走り、成功してから API が起動します（kungal / moyu / infra と同じ。手作業の migrate は不要）。Traefik は `sticker.kungal.com/api` を `sticker-api:9421` に、それ以外を `web:3000` に回します。CI は `svelte-kit` ブランチへの push で `sticker-web` / `sticker-api` / `sticker-migrate` をビルドします。
 
 手順は [docs/deploy/README.md](../deploy/README.md) を見てください。
 

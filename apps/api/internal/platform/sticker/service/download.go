@@ -7,11 +7,10 @@ import (
 	"io"
 	"net/http"
 	"time"
+	"uuid"
 
-	"kun-galgame-sticker-api/internal/platform/sticker/model"
+	"kun-galgame-sticker-api/internal/platform/sticker/repository/db"
 	"kun-galgame-sticker-api/pkg/errors"
-
-	"github.com/google/uuid"
 )
 
 const downloadTimeout = 60 * time.Second
@@ -20,14 +19,14 @@ const downloadTimeout = 60 * time.Second
 // cross-origin <a download> is ignored by browsers and a fetch+blob needs CORS
 // on the image host. Going through the API also makes download_count real.
 
-func (s *Service) PackForDownload(id uuid.UUID, v Viewer) (*model.Pack, []model.Sticker, *errors.AppError) {
-	pack, appErr := s.visiblePack(id, v)
+func (s *Service) PackForDownload(ctx context.Context, id uuid.UUID, v Viewer) (*db.Pack, []db.Sticker, *errors.AppError) {
+	pack, appErr := s.visiblePack(ctx, id, v)
 	if appErr != nil {
 		return nil, nil, appErr
 	}
-	rows, err := s.stickers.ListByPack(pack.ID)
-	if err != nil {
-		return nil, nil, errors.ErrInternal("failed to load stickers")
+	rows, appErr := s.packStickers(ctx, pack.ID)
+	if appErr != nil {
+		return nil, nil, appErr
 	}
 	if len(rows) == 0 {
 		return nil, nil, errors.ErrPackNeedsSticker()
@@ -35,13 +34,15 @@ func (s *Service) PackForDownload(id uuid.UUID, v Viewer) (*model.Pack, []model.
 	return pack, rows, nil
 }
 
-func (s *Service) StickerForDownload(id uuid.UUID, v Viewer) (*model.Sticker, *errors.AppError) {
-	return s.visibleSticker(id, v)
+func (s *Service) StickerForDownload(ctx context.Context, id uuid.UUID, v Viewer) (*db.Sticker, *errors.AppError) {
+	return s.visibleSticker(ctx, id, v)
 }
 
-func (s *Service) BumpDownload(packID uuid.UUID) { _ = s.packs.BumpDownload(packID) }
+func (s *Service) BumpDownload(ctx context.Context, packID uuid.UUID) {
+	_ = s.repo.BumpPackDownload(ctx, packID)
+}
 
-func (s *Service) WriteZip(ctx context.Context, w io.Writer, stickers []model.Sticker) error {
+func (s *Service) WriteZip(ctx context.Context, w io.Writer, stickers []db.Sticker) error {
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 

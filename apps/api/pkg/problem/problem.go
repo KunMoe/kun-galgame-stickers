@@ -11,9 +11,10 @@ package problem
 import (
 	"crypto/rand"
 	"log/slog"
+	"net/http"
 	"time"
 
-	"github.com/gofiber/fiber/v3"
+	"kun-galgame-sticker-api/pkg/response"
 )
 
 // Codes are reused verbatim from infra's closed registry
@@ -55,13 +56,13 @@ type definition struct {
 }
 
 var registry = map[string]definition{
-	CodeInvalidParameter:   {"Invalid parameter", fiber.StatusBadRequest, "invalid-parameter"},
-	CodeLimitTooLarge:      {"Limit too large", fiber.StatusBadRequest, "limit-too-large"},
-	CodeInvalidCursor:      {"Invalid cursor", fiber.StatusBadRequest, "invalid-cursor"},
-	CodeNotFound:           {"Not found", fiber.StatusNotFound, "not-found"},
-	CodeMethodNotAllowed:   {"Method not allowed", fiber.StatusMethodNotAllowed, "method-not-allowed"},
-	CodeInternalError:      {"Internal error", fiber.StatusInternalServerError, "internal-error"},
-	CodeServiceUnavailable: {"Service unavailable", fiber.StatusServiceUnavailable, "service-unavailable"},
+	CodeInvalidParameter:   {"Invalid parameter", http.StatusBadRequest, "invalid-parameter"},
+	CodeLimitTooLarge:      {"Limit too large", http.StatusBadRequest, "limit-too-large"},
+	CodeInvalidCursor:      {"Invalid cursor", http.StatusBadRequest, "invalid-cursor"},
+	CodeNotFound:           {"Not found", http.StatusNotFound, "not-found"},
+	CodeMethodNotAllowed:   {"Method not allowed", http.StatusMethodNotAllowed, "method-not-allowed"},
+	CodeInternalError:      {"Internal error", http.StatusInternalServerError, "internal-error"},
+	CodeServiceUnavailable: {"Service unavailable", http.StatusServiceUnavailable, "service-unavailable"},
 }
 
 // FieldError names the parameter that failed. Infra's shape also allows a
@@ -117,49 +118,50 @@ func Param(code, name, reason, detail string) *Problem {
 // registry, for failures that surface from the service layer or the router.
 func OfStatus(status int, detail string) *Problem {
 	switch status {
-	case fiber.StatusBadRequest:
+	case http.StatusBadRequest:
 		return New(CodeInvalidParameter, detail)
-	case fiber.StatusNotFound:
+	case http.StatusNotFound:
 		return New(CodeNotFound, detail)
-	case fiber.StatusMethodNotAllowed:
+	case http.StatusMethodNotAllowed:
 		return New(CodeMethodNotAllowed, detail)
-	case fiber.StatusServiceUnavailable:
+	case http.StatusServiceUnavailable:
 		return New(CodeServiceUnavailable, detail)
 	default:
 		return New(CodeInternalError, detail)
 	}
 }
 
+// Handle is response.Handle for the face: a bare JSON body, or a problem.
+func Handle(endpoint func(*http.Request) (any, *Problem)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, bad := endpoint(r)
+		if bad != nil {
+			Write(w, r, bad)
+			return
+		}
+		response.Bare(w, body)
+	}
+}
+
 // Write answers with a problem document, filling in the members only the edge
 // knows.
-func Write(c fiber.Ctx, p *Problem) error {
-	p.Instance = instance(c)
+func Write(w http.ResponseWriter, r *http.Request, p *Problem) {
+	// The query string is part of it: for a read face, which filter combination
+	// failed is most of the diagnostic value.
+	p.Instance = r.URL.RequestURI()
 	p.RequestID = newRequestID()
-	c.Set(HeaderRequestID, p.RequestID)
+	w.Header().Set(HeaderRequestID, p.RequestID)
 	// The face's shared-cache policy is for answers that are the same for
 	// every caller. A problem carries this request's id, and a 5xx must not be
 	// replayed from an edge cache after the fault has cleared.
-	c.Set(fiber.HeaderCacheControl, "no-store")
-	if p.Status >= fiber.StatusInternalServerError {
+	w.Header().Set("Cache-Control", "no-store")
+	if p.Status >= http.StatusInternalServerError {
 		// The id is only worth quoting in a support request if it resolves
 		// somewhere; the gateway never sees a response body.
 		slog.Error("face problem", "request_id", p.RequestID, "code", p.Code,
 			"instance", p.Instance, "detail", p.Detail)
 	}
-	// The content type is JSON's second argument, not a header set beforehand:
-	// c.JSON overwrites Content-Type, which quietly turned every problem
-	// document back into application/json.
-	return c.Status(p.Status).JSON(p, ContentType)
-}
-
-// instance carries the query string: for a read face, which filter combination
-// failed is most of the diagnostic value.
-func instance(c fiber.Ctx) string {
-	path := c.Path()
-	if raw := string(c.Request().URI().QueryString()); raw != "" {
-		return path + "?" + raw
-	}
-	return path
+	response.JSON(w, p.Status, ContentType, p)
 }
 
 // crockford is the ULID alphabet: base32 without I, L, O and U.

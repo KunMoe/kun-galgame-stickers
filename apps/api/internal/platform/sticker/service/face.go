@@ -3,13 +3,13 @@ package service
 import (
 	"context"
 	"strconv"
+	"uuid"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/internal/platform/sticker/model"
 	"kun-galgame-sticker-api/internal/platform/sticker/repository"
+	"kun-galgame-sticker-api/internal/platform/sticker/repository/db"
 	"kun-galgame-sticker-api/pkg/errors"
-
-	"github.com/google/uuid"
 )
 
 // This file is the public developer-platform face. Everything here answers as
@@ -40,15 +40,15 @@ func (s *Service) FaceListPacks(ctx context.Context, q dto.ListQuery, page dto.F
 // because the face answers from the stored snapshot and must stay up when
 // catalog is not.
 func (s *Service) FaceGetPack(ctx context.Context, id uuid.UUID) (*dto.FacePackDetail, *errors.AppError) {
-	pack, appErr := s.visiblePack(id, Viewer{})
+	pack, appErr := s.visiblePack(ctx, id, Viewer{})
 	if appErr != nil {
 		return nil, appErr
 	}
-	rows, err := s.stickers.ListByPack(pack.ID)
-	if err != nil {
-		return nil, errors.ErrInternal("failed to load stickers")
+	rows, appErr := s.packStickers(ctx, pack.ID)
+	if appErr != nil {
+		return nil, appErr
 	}
-	hydrated, appErr := s.hydrate(ctx, []model.Pack{*pack})
+	hydrated, appErr := s.hydrate(ctx, []db.Pack{*pack})
 	if appErr != nil {
 		return nil, appErr
 	}
@@ -80,8 +80,8 @@ func (s *Service) FaceGetPack(ctx context.Context, id uuid.UUID) (*dto.FacePackD
 	return out, nil
 }
 
-func (s *Service) FaceGetSticker(id uuid.UUID) (*dto.FaceSticker, *errors.AppError) {
-	row, appErr := s.visibleSticker(id, Viewer{})
+func (s *Service) FaceGetSticker(ctx context.Context, id uuid.UUID) (*dto.FaceSticker, *errors.AppError) {
+	row, appErr := s.visibleSticker(ctx, id, Viewer{})
 	if appErr != nil {
 		return nil, appErr
 	}
@@ -92,9 +92,14 @@ func (s *Service) FaceGetSticker(id uuid.UUID) (*dto.FaceSticker, *errors.AppErr
 // FaceCharacters is one of the two reasons this face exists: it enumerates the
 // catalog character identities this site holds material for, so a caller can
 // join their own catalog data against it without guessing.
-func (s *Service) FaceCharacters(search string, work int64, page dto.FacePage) (*dto.FaceList[dto.FaceCharacter], *errors.AppError) {
-	rows, total, err := s.stickers.CharacterIndex(repository.IndexParams{
-		Search: search, Work: work, Offset: page.Offset, Limit: page.Limit,
+func (s *Service) FaceCharacters(ctx context.Context, search string, work int64, page dto.FacePage) (*dto.FaceList[dto.FaceCharacter], *errors.AppError) {
+	pattern, workID := repository.Contains(search), repository.OrNull(work)
+	total, err := s.repo.CountCharacters(ctx, db.CountCharactersParams{SearchPattern: pattern, Work: workID})
+	if err != nil {
+		return nil, errors.ErrInternal("failed to count characters")
+	}
+	rows, err := s.repo.ListCharacters(ctx, db.ListCharactersParams{
+		SearchPattern: pattern, Work: workID, RowOffset: page.Offset, RowLimit: page.Limit,
 	})
 	if err != nil {
 		return nil, errors.ErrInternal("failed to list characters")
@@ -106,20 +111,29 @@ func (s *Service) FaceCharacters(search string, work int64, page dto.FacePage) (
 	return dto.NewFaceList(items, page, total), nil
 }
 
-func (s *Service) FaceCharacter(characterID int64) (*dto.FaceCharacter, *errors.AppError) {
-	row, err := s.stickers.Character(characterID)
+func (s *Service) FaceCharacter(ctx context.Context, characterID int64) (*dto.FaceCharacter, *errors.AppError) {
+	// The index narrowed to one row, so the two can never disagree about what a
+	// character is. No row means this site has no stickers of them; catalog may
+	// well know the character.
+	rows, err := s.repo.ListCharacters(ctx, db.ListCharactersParams{Character: &characterID, RowLimit: 1})
 	if err != nil {
 		return nil, errors.ErrInternal("failed to load character")
 	}
-	if row == nil {
+	if len(rows) == 0 {
 		return nil, errors.ErrCharacterNotFound()
 	}
-	out := characterRowDTO(*row)
+	out := characterRowDTO(rows[0])
 	return &out, nil
 }
 
-func (s *Service) FaceCharacterStickers(characterID int64, page dto.FacePage) (*dto.FaceList[dto.FaceSticker], *errors.AppError) {
-	rows, total, err := s.stickers.StickersByCharacter(characterID, page.Offset, page.Limit)
+func (s *Service) FaceCharacterStickers(ctx context.Context, characterID int64, page dto.FacePage) (*dto.FaceList[dto.FaceSticker], *errors.AppError) {
+	total, err := s.repo.CountPublishedStickersByCharacter(ctx, characterID)
+	if err != nil {
+		return nil, errors.ErrInternal("failed to count stickers")
+	}
+	rows, err := s.repo.ListPublishedStickersByCharacter(ctx, db.ListPublishedStickersByCharacterParams{
+		CharacterID: characterID, RowOffset: page.Offset, RowLimit: page.Limit,
+	})
 	if err != nil {
 		return nil, errors.ErrInternal("failed to load stickers")
 	}
@@ -132,9 +146,14 @@ func (s *Service) FaceCharacterStickers(characterID int64, page dto.FacePage) (*
 
 // FaceWorks is the other catalog-id entry point: which games this site has
 // material for, and how much of it.
-func (s *Service) FaceWorks(search string, page dto.FacePage) (*dto.FaceList[dto.FaceWork], *errors.AppError) {
-	rows, total, err := s.stickers.WorkIndex(repository.IndexParams{
-		Search: search, Offset: page.Offset, Limit: page.Limit,
+func (s *Service) FaceWorks(ctx context.Context, search string, page dto.FacePage) (*dto.FaceList[dto.FaceWork], *errors.AppError) {
+	pattern := repository.Contains(search)
+	total, err := s.repo.CountWorks(ctx, pattern)
+	if err != nil {
+		return nil, errors.ErrInternal("failed to count works")
+	}
+	rows, err := s.repo.ListWorks(ctx, db.ListWorksParams{
+		SearchPattern: pattern, RowOffset: page.Offset, RowLimit: page.Limit,
 	})
 	if err != nil {
 		return nil, errors.ErrInternal("failed to list works")
@@ -143,22 +162,24 @@ func (s *Service) FaceWorks(search string, page dto.FacePage) (*dto.FaceList[dto
 	for _, row := range rows {
 		items = append(items, dto.FaceWork{
 			Object:        "work",
-			ID:            faceID(row.CatalogWorkID),
-			Name:          decodeML(row.CatalogWorkName),
-			CoverURL:      row.CatalogWorkCover,
-			ContentRating: row.CatalogWorkRating,
+			ID:            faceID(row.WorkID),
+			Name:          row.WorkName.NonEmpty(),
+			CoverURL:      row.WorkCover,
+			ContentRating: row.WorkRating,
 			StickerCount:  row.StickerCount,
 		})
 	}
 	return dto.NewFaceList(items, page, total), nil
 }
 
-func (s *Service) FaceTags(page dto.FacePage) (*dto.FaceList[dto.FaceTag], *errors.AppError) {
-	rows, err := s.tags.Popular(page.Offset, page.Limit)
+func (s *Service) FaceTags(ctx context.Context, page dto.FacePage) (*dto.FaceList[dto.FaceTag], *errors.AppError) {
+	rows, err := s.repo.ListPopularTags(ctx, db.ListPopularTagsParams{
+		RowOffset: page.Offset, RowLimit: page.Limit,
+	})
 	if err != nil {
 		return nil, errors.ErrInternal("failed to load tags")
 	}
-	total, err := s.tags.CountPopular()
+	total, err := s.repo.CountPopularTags(ctx)
 	if err != nil {
 		return nil, errors.ErrInternal("failed to count tags")
 	}
@@ -255,17 +276,17 @@ func faceCharacterPtr(in *dto.CatalogCharacter) *dto.FaceCharacter {
 	return &out
 }
 
-func characterRowDTO(row repository.CharacterRow) dto.FaceCharacter {
+func characterRowDTO(row db.ListCharactersRow) dto.FaceCharacter {
 	out := dto.FaceCharacter{
 		Object:       "character",
-		ID:           faceID(row.CatalogCharacterID),
-		Name:         decodeML(row.CatalogCharacterName),
-		ImageURL:     row.CatalogCharacterImage,
+		ID:           faceID(row.CharacterID),
+		Name:         row.CharacterName.NonEmpty(),
+		ImageURL:     row.CharacterImage,
 		StickerCount: row.StickerCount,
 	}
-	if row.CatalogWorkID != nil {
+	if row.WorkID != 0 {
 		out.Work = &dto.FaceWork{
-			Object: "work", ID: faceID(*row.CatalogWorkID), Name: decodeML(row.CatalogWorkName),
+			Object: "work", ID: faceID(row.WorkID), Name: row.WorkName.NonEmpty(),
 		}
 	}
 	return out

@@ -1,105 +1,79 @@
 package handler
 
 import (
-	"strconv"
+	"net/http"
 	"strings"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/pkg/errors"
-	"kun-galgame-sticker-api/pkg/response"
-
-	"github.com/gofiber/fiber/v3"
+	"kun-galgame-sticker-api/pkg/request"
 )
 
-func (h *Handler) ListComments(c fiber.Ctx) error {
-	packID, appErr := uuidParam(c, "packId")
+// Comment and thread ids are community's, not this site's.
+const (
+	commentIDParam = "commentId"
+	threadIDParam  = "threadId"
+)
+
+func (h *Handler) ListComments(r *http.Request) (any, *errors.AppError) {
+	packID, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	page, appErr := h.svc.PackComments(c.Context(), packID, strings.TrimSpace(c.Query("after")), viewer(c))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, page)
+	after := strings.TrimSpace(r.URL.Query().Get("after"))
+	return h.svc.PackComments(r.Context(), packID, after, viewer(r))
 }
 
-func (h *Handler) AddComment(c fiber.Ctx) error {
-	packID, appErr := uuidParam(c, "packId")
+func (h *Handler) AddComment(r *http.Request) (any, *errors.AppError) {
+	packID, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	req, appErr := parseBody[dto.CommentRequest](c)
+	req, appErr := request.JSON[dto.CommentRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	comment, appErr := h.svc.AddComment(c.Context(), packID, viewer(c), req.Body, req.ReplyTo)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, comment)
+	return h.svc.AddComment(r.Context(), packID, viewer(r), req.Body, req.ReplyTo)
 }
 
-func (h *Handler) PatchComment(c fiber.Ctx) error {
-	postID, appErr := commentIDParam(c)
+func (h *Handler) PatchComment(r *http.Request) (any, *errors.AppError) {
+	postID, appErr := idParam(r, commentIDParam)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	req, appErr := parseBody[dto.CommentRequest](c)
+	req, appErr := request.JSON[dto.CommentRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	comment, appErr := h.svc.EditComment(c.Context(), postID, viewer(c), req.Body)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, comment)
+	return h.svc.EditComment(r.Context(), postID, viewer(r), req.Body)
 }
 
-func (h *Handler) DeleteComment(c fiber.Ctx) error {
-	postID, appErr := commentIDParam(c)
+func (h *Handler) DeleteComment(r *http.Request) (any, *errors.AppError) {
+	postID, appErr := idParam(r, commentIDParam)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	if appErr := h.svc.DeleteComment(c.Context(), postID, viewer(c)); appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, fiber.Map{"deleted": true})
+	return flag{"deleted": true}, h.svc.DeleteComment(r.Context(), postID, viewer(r))
 }
 
-func (h *Handler) ToggleCommentLike(c fiber.Ctx) error {
-	postID, appErr := commentIDParam(c)
+func (h *Handler) ToggleCommentLike(r *http.Request) (any, *errors.AppError) {
+	postID, appErr := idParam(r, commentIDParam)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	result, appErr := h.svc.ToggleCommentLike(c.Context(), postID, viewer(c))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, result)
+	return h.svc.ToggleCommentLike(r.Context(), postID, viewer(r))
 }
 
-func (h *Handler) FlagComment(c fiber.Ctx) error {
-	postID, appErr := commentIDParam(c)
+func (h *Handler) FlagComment(r *http.Request) (any, *errors.AppError) {
+	postID, appErr := idParam(r, commentIDParam)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	req, appErr := parseBody[dto.CommentFlagRequest](c)
+	req, appErr := request.JSON[dto.CommentFlagRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	if appErr := h.svc.FlagComment(c.Context(), postID, viewer(c), req.Reason, req.Note); appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, fiber.Map{"reported": true})
-}
-
-// Comment ids are community's, not this site's: plain positive integers.
-func commentIDParam(c fiber.Ctx) (int64, *errors.AppError) {
-	id, err := strconv.ParseInt(strings.TrimSpace(c.Params("commentId")), 10, 64)
-	if err != nil || id <= 0 {
-		return 0, errors.ErrInvalidParams("commentId must be a positive integer")
-	}
-	return id, nil
+	return flag{"reported": true}, h.svc.FlagComment(r.Context(), postID, viewer(r), req.Reason, req.Note)
 }
 
 // The read receipt and the thread subscription are addressed by community's
@@ -108,76 +82,47 @@ func commentIDParam(c fiber.Ctx) (int64, *errors.AppError) {
 // thread would cost an upstream round trip to learn something the client
 // knows. Following a pack with no thread yet is the one exception, and it is
 // routed by the pack.
-func (h *Handler) MarkCommentsRead(c fiber.Ctx) error {
-	threadID, appErr := threadIDParam(c)
+func (h *Handler) MarkCommentsRead(r *http.Request) (any, *errors.AppError) {
+	threadID, appErr := idParam(r, threadIDParam)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	req, appErr := parseBody[dto.CommentReadRequest](c)
+	req, appErr := request.JSON[dto.CommentReadRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	state, appErr := h.svc.MarkCommentsRead(c.Context(), threadID, req.PostNumber, viewer(c))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, state)
+	return h.svc.MarkCommentsRead(r.Context(), threadID, req.PostNumber, viewer(r))
 }
 
-func (h *Handler) SetCommentNotification(c fiber.Ctx) error {
-	threadID, appErr := threadIDParam(c)
+func (h *Handler) SetCommentNotification(r *http.Request) (any, *errors.AppError) {
+	threadID, appErr := idParam(r, threadIDParam)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	req, appErr := parseBody[dto.CommentNotificationRequest](c)
+	req, appErr := request.JSON[dto.CommentNotificationRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	state, appErr := h.svc.SetCommentNotification(c.Context(), threadID, req.Level, viewer(c))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, state)
+	return h.svc.SetCommentNotification(r.Context(), threadID, req.Level, viewer(r))
 }
 
-func (h *Handler) SetPackCommentNotification(c fiber.Ctx) error {
-	packID, appErr := uuidParam(c, "packId")
+func (h *Handler) SetPackCommentNotification(r *http.Request) (any, *errors.AppError) {
+	packID, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	req, appErr := parseBody[dto.CommentNotificationRequest](c)
+	req, appErr := request.JSON[dto.CommentNotificationRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	state, appErr := h.svc.SetPackCommentNotification(c.Context(), packID, req.Level, viewer(c))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, state)
+	return h.svc.SetPackCommentNotification(r.Context(), packID, req.Level, viewer(r))
 }
 
-func (h *Handler) LatestComments(c fiber.Ctx) error {
-	feed, appErr := h.svc.LatestComments(c.Context(), strings.TrimSpace(c.Query("cursor")))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, feed)
+func (h *Handler) LatestComments(r *http.Request) (any, *errors.AppError) {
+	return h.svc.LatestComments(r.Context(), strings.TrimSpace(r.URL.Query().Get("cursor")))
 }
 
-func (h *Handler) SearchComments(c fiber.Ctx) error {
-	feed, appErr := h.svc.SearchComments(
-		c.Context(), c.Query("q"), strings.TrimSpace(c.Query("cursor")),
-	)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, feed)
-}
-
-func threadIDParam(c fiber.Ctx) (int64, *errors.AppError) {
-	id, err := strconv.ParseInt(strings.TrimSpace(c.Params("threadId")), 10, 64)
-	if err != nil || id <= 0 {
-		return 0, errors.ErrInvalidParams("threadId must be a positive integer")
-	}
-	return id, nil
+func (h *Handler) SearchComments(r *http.Request) (any, *errors.AppError) {
+	q := r.URL.Query()
+	return h.svc.SearchComments(r.Context(), q.Get("q"), strings.TrimSpace(q.Get("cursor")))
 }

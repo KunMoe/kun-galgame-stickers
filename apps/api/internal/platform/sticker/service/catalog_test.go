@@ -3,6 +3,7 @@ package service
 import (
 	"testing"
 
+	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/pkg/catalogclient"
 )
 
@@ -73,9 +74,9 @@ func TestParseCatalogIDRejectsNonPositive(t *testing.T) {
 // searchText is what the trigram index sits on: every language of every field,
 // deduplicated so a pack that repeats its game name does not weight it twice.
 func TestSearchTextFlattensAndDeduplicates(t *testing.T) {
-	title := jsonML(`{"zh-cn":"水星的日常表情","en-us":"Mercury dailies"}`)
-	description := jsonML(`{"zh-cn":"水星的日常表情"}`)
-	work := jsonML(`{"und":"Summer Pockets","zh-cn":"夏日口袋"}`)
+	title := dto.MultilingualText{"zh-cn": "水星的日常表情", "en-us": "Mercury dailies"}
+	description := dto.MultilingualText{"zh-cn": "水星的日常表情", "ja-jp": ""}
+	work := dto.MultilingualText{"und": "Summer Pockets", "zh-cn": "夏日口袋"}
 
 	got := searchText(title, description, work)
 	for _, want := range []string{"水星的日常表情", "Mercury dailies", "Summer Pockets", "夏日口袋"} {

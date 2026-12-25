@@ -66,14 +66,14 @@
 | ------ | --------------------------------------------------------------------------------------------- |
 | 前端   | [Nuxt 4](https://nuxt.com/) + [KunUI](https://ui.kungal.com/)（`apps/web`）                   |
 | i18n   | `@nuxtjs/i18n` — 預設中文，`/en` 英語，`/ja` 日語                                             |
-| API    | [Go Fiber](https://gofiber.io/) v3（`apps/api`）                                              |
-| 資料庫 | PostgreSQL（`kungalgame_sticker`），GORM；SQL 遷移在 `apps/api/migrations`                    |
+| API    | Go 標準庫 `net/http`（`apps/api`）                                                            |
+| 資料庫 | PostgreSQL（`kungalgame_sticker`），[sqlc](https://sqlc.dev/) + pgx；遷移在 `apps/api/migrations` |
 | 鑑權   | 鯤 OAuth（PKCE、confidential client，RFC 6749 / 6750 / 7009 協定端點）                        |
 | 部署   | Docker 映像 → GHCR → [Dokploy](https://dokploy.com/)，網域 `sticker.kungal.com`               |
 
 ## 本機開發
 
-需要 Node 24、pnpm 11 和 Go 1.26。複製 `.env.example` 為 `.env`，填入 `KUN_DATABASE_URL` 和 OAuth secret。
+需要 Node 24、pnpm 11 和 Go 1.27。複製 `.env.example` 為 `.env`，填入 `KUN_DATABASE_URL` 和 OAuth secret。
 
 ```bash
 pnpm install
@@ -87,7 +87,7 @@ pnpm run lint
 
 ## 部署
 
-生產是共享 `dokploy-network` 上的兩個常駐容器：`web`（Nitro）和 `sticker-api`（Fiber）。每次 compose `up` 會先跑一次性 `migrate`，成功後才起 API（和 kungal / moyu / infra 一樣，不用手工 migrate）。Traefik 把 `sticker.kungal.com/api` 指到 `sticker-api:9421`，其餘指到 `web:3000`。CI 在 `svelte-kit` 分支 push 後建構 `sticker-web` / `sticker-api` / `sticker-migrate`。
+生產是共享 `dokploy-network` 上的兩個常駐容器：`web`（Nitro）和 `sticker-api`（Go）。每次 compose `up` 會先跑一次性 `migrate`，成功後才起 API（和 kungal / moyu / infra 一樣，不用手工 migrate）。Traefik 把 `sticker.kungal.com/api` 指到 `sticker-api:9421`，其餘指到 `web:3000`。CI 在 `svelte-kit` 分支 push 後建構 `sticker-web` / `sticker-api` / `sticker-migrate`。
 
 完整步驟見 [docs/deploy/README.md](../deploy/README.md)。
 

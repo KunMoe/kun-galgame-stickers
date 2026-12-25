@@ -16,8 +16,6 @@ import (
 	"github.com/joho/godotenv"
 )
 
-const shutdownTimeout = 15 * time.Second
-
 func main() {
 	_ = godotenv.Load()
 	_ = godotenv.Load("../../.env")
@@ -35,33 +33,25 @@ func main() {
 		os.Exit(0)
 	}
 
+	if err := run(); err != nil {
+		slog.Error("fatal", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	cfg, err := config.Load()
 	if err != nil {
-		slog.Error("config", "error", err)
-		os.Exit(1)
+		return err
 	}
 	logger.Init(cfg.Server.Mode)
 
-	application := app.New(cfg)
-	defer application.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	shutdown := make(chan os.Signal, 1)
-	signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-shutdown
-		slog.Info("shutting down")
-		application.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-		defer cancel()
-		if err := application.Fiber.ShutdownWithContext(ctx); err != nil {
-			slog.Error("shutdown", "error", err)
-		}
-	}()
-
-	addr := ":" + cfg.Server.Port
-	slog.Info("listening", "addr", addr)
-	if err := application.Fiber.Listen(addr); err != nil {
-		slog.Error("listen", "error", err)
-		os.Exit(1)
+	application, err := app.New(ctx, cfg)
+	if err != nil {
+		return err
 	}
+	return application.Serve(ctx, ":"+cfg.Server.Port)
 }

@@ -1,22 +1,19 @@
 package service
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
+	"uuid"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
-	"kun-galgame-sticker-api/internal/platform/sticker/model"
 	"kun-galgame-sticker-api/internal/platform/sticker/repository"
+	"kun-galgame-sticker-api/internal/platform/sticker/repository/db"
 	"kun-galgame-sticker-api/pkg/catalogclient"
 	"kun-galgame-sticker-api/pkg/communityclient"
 	"kun-galgame-sticker-api/pkg/imageclient"
 	"kun-galgame-sticker-api/pkg/perm"
 	"kun-galgame-sticker-api/pkg/userclient"
-
-	"github.com/google/uuid"
-	"gorm.io/datatypes"
 )
 
 const (
@@ -56,14 +53,14 @@ type Viewer struct {
 	Roles []string
 }
 
-func (v Viewer) canSeeUnpublished(p *model.Pack) bool {
+func (v Viewer) canSeeUnpublished(p *db.Pack) bool {
 	if v.UID > 0 && p.OwnerUID == v.UID {
 		return true
 	}
 	return perm.Can(v.Roles, perm.PackViewHidden)
 }
 
-func (v Viewer) canEdit(p *model.Pack) bool {
+func (v Viewer) canEdit(p *db.Pack) bool {
 	if v.UID > 0 && p.OwnerUID == v.UID {
 		return true
 	}
@@ -71,9 +68,7 @@ func (v Viewer) canEdit(p *model.Pack) bool {
 }
 
 type Service struct {
-	packs     *repository.PackRepo
-	stickers  *repository.StickerRepo
-	tags      *repository.TagRepo
+	repo      *repository.Repository
 	images    *imageclient.Client
 	users     *userclient.Client
 	catalog   *catalogclient.Client
@@ -82,18 +77,14 @@ type Service struct {
 }
 
 func New(
-	packs *repository.PackRepo,
-	stickers *repository.StickerRepo,
-	tags *repository.TagRepo,
+	repo *repository.Repository,
 	images *imageclient.Client,
 	users *userclient.Client,
 	catalog *catalogclient.Client,
 	community *communityclient.Client,
 ) *Service {
 	return &Service{
-		packs:     packs,
-		stickers:  stickers,
-		tags:      tags,
+		repo:      repo,
 		images:    images,
 		users:     users,
 		catalog:   catalog,
@@ -109,7 +100,7 @@ func (s *Service) urls(hash string) (main string, thumb string) {
 	return s.images.MainURL(hash), s.images.VariantURL(hash, thumbVariant)
 }
 
-func (s *Service) stickerDTO(row model.Sticker) dto.Sticker {
+func (s *Service) stickerDTO(row db.Sticker) dto.Sticker {
 	main, thumb := s.urls(row.ImageHash)
 	return dto.Sticker{
 		ID:            row.ID.String(),
@@ -117,8 +108,8 @@ func (s *Service) stickerDTO(row model.Sticker) dto.Sticker {
 		Position:      row.Position,
 		Width:         row.Width,
 		Height:        row.Height,
-		Game:          decodeML(row.Game),
-		CharacterName: decodeML(row.CharacterName),
+		Game:          row.Game.NonEmpty(),
+		CharacterName: row.CharacterName.NonEmpty(),
 		VndbID:        row.VndbID,
 		Note:          row.Note,
 		ImageURL:      main,
@@ -131,9 +122,9 @@ func (s *Service) stickerDTO(row model.Sticker) dto.Sticker {
 }
 
 func (s *Service) packDTO(
-	row model.Pack,
-	cover *model.Sticker,
-	tags []model.Tag,
+	row db.Pack,
+	cover *db.Sticker,
+	tags []db.Tag,
 	author userclient.User,
 ) dto.Pack {
 	out := dto.Pack{
@@ -141,8 +132,8 @@ func (s *Service) packDTO(
 		Status:        row.Status,
 		IsOfficial:    row.IsOfficial,
 		ContentRating: row.ContentRating,
-		Title:         decodeML(row.Title),
-		Description:   decodeML(row.Description),
+		Title:         row.Title.NonEmpty(),
+		Description:   row.Description.NonEmpty(),
 		StickerCount:  row.StickerCount,
 		ViewCount:     row.ViewCount,
 		DownloadCount: row.DownloadCount,
@@ -167,37 +158,23 @@ func authorDTO(u userclient.User) dto.Author {
 	return dto.Author{ID: u.ID, Name: u.Name, Avatar: u.Avatar, Cosmetics: u.Cosmetics}
 }
 
-func tagDTOs(rows []model.Tag) []dto.Tag {
+func tagDTOs(rows []db.Tag) []dto.Tag {
 	out := make([]dto.Tag, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, dto.Tag{
 			ID:        row.ID.String(),
 			Slug:      row.Slug,
-			Name:      decodeML(row.Name),
+			Name:      row.Name.NonEmpty(),
 			PackCount: row.PackCount,
 		})
 	}
 	return out
 }
 
-func decodeML(raw datatypes.JSON) dto.MultilingualText {
-	out := dto.MultilingualText{}
-	if len(raw) == 0 {
-		return out
-	}
-	_ = json.Unmarshal(raw, &out)
-	for key, value := range out {
-		if value == "" {
-			delete(out, key)
-		}
-	}
-	return out
-}
-
 // sanitizeML drops unknown locale keys, trims, and truncates by rune. The old
 // implementation sliced by byte, which cut multi-byte characters in half.
-func sanitizeML(in dto.MultilingualText) datatypes.JSON {
-	clean := map[string]string{}
+func sanitizeML(in dto.MultilingualText) dto.MultilingualText {
+	clean := dto.MultilingualText{}
 	for key, value := range in {
 		key = strings.ToLower(strings.TrimSpace(key))
 		if !localeKeys[key] {
@@ -212,14 +189,8 @@ func sanitizeML(in dto.MultilingualText) datatypes.JSON {
 		}
 		clean[key] = value
 	}
-	raw, err := json.Marshal(clean)
-	if err != nil {
-		return datatypes.JSON("{}")
-	}
-	return datatypes.JSON(raw)
+	return clean
 }
-
-func hasText(raw datatypes.JSON) bool { return len(decodeML(raw)) > 0 }
 
 // searchText flattens every language of every searchable field into the one
 // column the trigram index sits on, so a Japanese query finds a pack whose
@@ -227,12 +198,12 @@ func hasText(raw datatypes.JSON) bool { return len(decodeML(raw)) > 0 }
 // the description, and the names of the games involved -- a pack made from a
 // game should be findable by that game's name even when its own title never
 // mentions it.
-func searchText(fields ...datatypes.JSON) string {
+func searchText(fields ...dto.MultilingualText) string {
 	parts := make([]string, 0, 12)
 	seen := map[string]bool{}
 	for _, field := range fields {
-		for _, value := range decodeML(field) {
-			if seen[value] {
+		for _, value := range field {
+			if value == "" || seen[value] {
 				continue
 			}
 			seen[value] = true
@@ -244,8 +215,8 @@ func searchText(fields ...datatypes.JSON) string {
 
 func parseUUID(raw string) (uuid.UUID, bool) {
 	id, err := uuid.Parse(strings.TrimSpace(raw))
-	if err != nil || id == uuid.Nil {
-		return uuid.Nil, false
+	if err != nil || id == uuid.Nil() {
+		return uuid.Nil(), false
 	}
 	return id, true
 }

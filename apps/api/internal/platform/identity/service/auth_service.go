@@ -19,35 +19,35 @@ func New(client *oauth.Client, users *userclient.Client) *AuthService {
 	return &AuthService{client: client, users: users}
 }
 
-func (s *AuthService) Callback(code, codeVerifier string) (*oauth.Tokens, *dto.User, *errors.AppError) {
+func (s *AuthService) Callback(ctx context.Context, code, codeVerifier string) (*oauth.Tokens, *dto.User, *errors.AppError) {
 	if code == "" || codeVerifier == "" {
 		return nil, nil, errors.ErrBadRequest("missing OAuth callback parameters")
 	}
-	tokens, err := s.client.ExchangeCode(code, codeVerifier)
+	tokens, err := s.client.ExchangeCode(ctx, code, codeVerifier)
 	if err != nil {
 		return nil, nil, errors.ErrBadRequest("OAuth exchange failed: " + err.Error())
 	}
-	user, err := s.client.FetchUser(tokens.AccessToken)
+	user, err := s.client.FetchUser(ctx, tokens.AccessToken)
 	if err != nil {
 		return nil, nil, errors.ErrBadRequest("OAuth userinfo failed: " + err.Error())
 	}
 	return tokens, toDTO(user), nil
 }
 
-func (s *AuthService) Refresh(refreshToken string) (*oauth.Tokens, *dto.User, *errors.AppError) {
-	tokens, err := s.client.Refresh(refreshToken)
+func (s *AuthService) Refresh(ctx context.Context, refreshToken string) (*oauth.Tokens, *dto.User, *errors.AppError) {
+	tokens, err := s.client.Refresh(ctx, refreshToken)
 	if err != nil {
 		return nil, nil, errors.ErrUnauthorized("session expired")
 	}
-	user, err := s.client.FetchUser(tokens.AccessToken)
+	user, err := s.client.FetchUser(ctx, tokens.AccessToken)
 	if err != nil {
 		return nil, nil, errors.ErrUnauthorized("session expired")
 	}
 	return tokens, toDTO(user), nil
 }
 
-func (s *AuthService) FetchUser(accessToken string) (*dto.User, *errors.AppError) {
-	user, err := s.client.FetchUser(accessToken)
+func (s *AuthService) FetchUser(ctx context.Context, accessToken string) (*dto.User, *errors.AppError) {
+	user, err := s.client.FetchUser(ctx, accessToken)
 	if err != nil {
 		return nil, errors.ErrUnauthorized("session expired")
 	}
@@ -58,9 +58,11 @@ func (s *AuthService) Me(ctx context.Context, user *dto.User) dto.Me {
 	return dto.Me{User: *user, Cosmetics: s.users.User(ctx, user.ID).Cosmetics}
 }
 
-func (s *AuthService) Revoke(refreshToken string) {
+// Revoke outlives the request on purpose: a browser that navigates away the
+// moment it logs out must not leave its refresh token alive at the OP.
+func (s *AuthService) Revoke(ctx context.Context, refreshToken string) {
 	if refreshToken != "" {
-		s.client.Revoke(refreshToken)
+		s.client.Revoke(context.WithoutCancel(ctx), refreshToken)
 	}
 }
 

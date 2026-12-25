@@ -18,24 +18,22 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"sort"
 	"strings"
-	"time"
 	"unicode"
+	"uuid"
 
 	"kun-galgame-sticker-api/internal/infrastructure/database"
 	"kun-galgame-sticker-api/internal/platform/sticker/model"
+	"kun-galgame-sticker-api/internal/platform/sticker/repository/db"
 	"kun-galgame-sticker-api/pkg/catalogclient"
 	"kun-galgame-sticker-api/pkg/config"
 
 	"github.com/joho/godotenv"
-	"gorm.io/datatypes"
-	"gorm.io/gorm"
 )
 
 func main() {
@@ -58,9 +56,14 @@ func main() {
 		log.Fatal("catalog is not configured: set KUN_CATALOG_BASE_URL and KUN_CATALOG_API_KEY")
 	}
 
-	db := database.NewPostgres(cfg.Database, "prod")
-	run := &backfill{db: db, catalog: catalog, apply: *apply, refresh: *refresh, works: map[string]*match{}}
-	if err := run.do(context.Background(), *packLimit); err != nil {
+	ctx := context.Background()
+	pool, err := database.Connect(ctx, cfg.Database)
+	if err != nil {
+		log.Fatalf("database: %v", err)
+	}
+	defer pool.Close()
+	run := &backfill{db: db.New(pool), catalog: catalog, apply: *apply, refresh: *refresh, works: map[string]*match{}}
+	if err := run.do(ctx, *packLimit); err != nil {
 		log.Fatalf("backfill: %v", err)
 	}
 }
@@ -92,7 +95,7 @@ type match struct {
 }
 
 type backfill struct {
-	db      *gorm.DB
+	db      *db.Queries
 	catalog *catalogclient.Client
 	apply   bool
 	// refresh re-resolves rows that already carry a link, for when the snapshot
@@ -106,28 +109,20 @@ type backfill struct {
 	charLinked     int
 	unknownWork    map[string]int
 	unknownChar    map[string]int
-	touchedPackIDs map[string]bool
+	touchedPackIDs map[uuid.UUID]bool
 }
 
 func (b *backfill) do(ctx context.Context, packLimit int) error {
 	b.unknownWork = map[string]int{}
 	b.unknownChar = map[string]int{}
-	b.touchedPackIDs = map[string]bool{}
+	b.touchedPackIDs = map[uuid.UUID]bool{}
 
-	var rows []model.Sticker
-	q := b.db.Where("game::text <> '{}'").Order("pack_id, position")
-	if !b.refresh {
-		q = q.Where("catalog_work_id IS NULL")
-	}
+	params := db.ListStickersToLinkParams{Refresh: b.refresh}
 	if packLimit > 0 {
-		var packIDs []string
-		if err := b.db.Model(&model.Pack{}).Order("created_at").Limit(packLimit).
-			Pluck("id::text", &packIDs).Error; err != nil {
-			return err
-		}
-		q = q.Where("pack_id IN ?", packIDs)
+		params.PackLimit = &packLimit
 	}
-	if err := q.Find(&rows).Error; err != nil {
+	rows, err := b.db.ListStickersToLink(ctx, params)
+	if err != nil {
 		return err
 	}
 	fmt.Printf("%d stickers to resolve\n\n", len(rows))
@@ -140,7 +135,7 @@ func (b *backfill) do(ctx context.Context, packLimit int) error {
 
 	if b.apply {
 		for packID := range b.touchedPackIDs {
-			if err := b.syncSearchText(packID); err != nil {
+			if err := b.db.RebuildPackSearchText(ctx, packID); err != nil {
 				return err
 			}
 		}
@@ -149,9 +144,8 @@ func (b *backfill) do(ctx context.Context, packLimit int) error {
 	return nil
 }
 
-func (b *backfill) one(ctx context.Context, row *model.Sticker) error {
-	game := decode(row.Game)
-	character := decode(row.CharacterName)
+func (b *backfill) one(ctx context.Context, row *db.Sticker) error {
+	game, character := row.Game, row.CharacterName
 	romaji, chinese := game["en-us"], game["zh-cn"]
 	if romaji == "" && chinese == "" {
 		return nil
@@ -171,7 +165,7 @@ func (b *backfill) one(ctx context.Context, row *model.Sticker) error {
 		catalogclient.LocalizedName(found.work.DisplayName, found.work.Localized, found.work.Latin), game)
 
 	var charID *int64
-	charName := map[string]string{}
+	charName := model.MultilingualText{}
 	charImage := ""
 	hit := pickCharacter(found.roster, character["en-us"], character["zh-cn"])
 	if hit == nil {
@@ -192,20 +186,20 @@ func (b *backfill) one(ctx context.Context, row *model.Sticker) error {
 		b.unknownChar[label(romaji, chinese)+" :: "+label(character["en-us"], character["zh-cn"])]++
 	}
 	b.linked++
-	b.touchedPackIDs[row.PackID.String()] = true
+	b.touchedPackIDs[row.PackID] = true
 
 	if !b.apply {
 		return nil
 	}
-	return b.db.Model(&model.Sticker{}).Where("id = ?", row.ID).Updates(map[string]any{
-		"catalog_work_id":         workID,
-		"catalog_work_name":       encode(workName),
-		"catalog_work_rating":     found.work.ContentRating,
-		"catalog_character_id":    charID,
-		"catalog_character_name":  encode(charName),
-		"catalog_character_image": charImage,
-		"updated_at":              time.Now(),
-	}).Error
+	return b.db.LinkSticker(ctx, db.LinkStickerParams{
+		ID:                    row.ID,
+		CatalogWorkID:         &workID,
+		CatalogWorkName:       workName,
+		CatalogWorkRating:     found.work.ContentRating,
+		CatalogCharacterID:    charID,
+		CatalogCharacterName:  charName,
+		CatalogCharacterImage: charImage,
+	})
 }
 
 // resolveWork searches on both transcriptions and keeps the result, hit or
@@ -380,17 +374,6 @@ func norm(s string) string {
 	return b.String()
 }
 
-func (b *backfill) syncSearchText(packID string) error {
-	return b.db.Exec(`
-		UPDATE pack p SET search_text = btrim(
-			coalesce((SELECT string_agg(v, ' ') FROM jsonb_each_text(p.title) t(k, v)), '') || ' ' ||
-			coalesce((SELECT string_agg(v, ' ') FROM jsonb_each_text(p.description) d(k, v)), '') || ' ' ||
-			coalesce((SELECT string_agg(v, ' ') FROM jsonb_each_text(p.catalog_work_name) w(k, v)), '') || ' ' ||
-			coalesce((SELECT string_agg(DISTINCT v, ' ') FROM sticker s, jsonb_each_text(s.catalog_work_name) sw(k, v)
-			          WHERE s.pack_id = p.id), '')
-		) WHERE p.id = ?`, packID).Error
-}
-
 func (b *backfill) report() {
 	fmt.Printf("\nresolved %d stickers to a game, %d of them to a character\n", b.linked, b.charLinked)
 	if !b.apply {
@@ -429,22 +412,6 @@ func label(romaji, chinese string) string {
 	default:
 		return chinese
 	}
-}
-
-func decode(raw datatypes.JSON) map[string]string {
-	out := map[string]string{}
-	if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &out)
-	}
-	return out
-}
-
-func encode(in map[string]string) datatypes.JSON {
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return datatypes.JSON("{}")
-	}
-	return datatypes.JSON(raw)
 }
 
 func mustID(raw string) int64 {

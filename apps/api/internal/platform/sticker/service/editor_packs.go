@@ -1,14 +1,13 @@
 package service
 
 import (
+	"context"
 	"log/slog"
 	"strconv"
+	"uuid"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/pkg/errors"
-
-	"github.com/google/uuid"
-	"gorm.io/datatypes"
 )
 
 // editorPackVariant is what a picker grid renders. 320 is the same variant the
@@ -39,8 +38,8 @@ const editorPackVariant = "320"
 //
 // Official packs only. A picker offered in someone else's editor is not the
 // place to surface unmoderated user uploads.
-func (s *Service) EditorPacks() (*dto.EditorPacks, *errors.AppError) {
-	rows, err := s.packs.OfficialPublished()
+func (s *Service) EditorPacks(ctx context.Context) (*dto.EditorPacks, *errors.AppError) {
+	rows, err := s.repo.ListOfficialPacks(ctx)
 	if err != nil {
 		slog.Error("editor packs query failed", "error", err)
 		return nil, errors.ErrInternal("failed to load the sticker packs")
@@ -49,7 +48,7 @@ func (s *Service) EditorPacks() (*dto.EditorPacks, *errors.AppError) {
 	for _, row := range rows {
 		ids = append(ids, row.ID)
 	}
-	byPack, err := s.stickers.ForPacks(ids)
+	byPack, err := s.repo.StickersByPack(ctx, ids...)
 	if err != nil {
 		slog.Error("editor packs sticker query failed", "error", err)
 		return nil, errors.ErrInternal("failed to load the sticker packs")
@@ -84,8 +83,7 @@ func (s *Service) EditorPacks() (*dto.EditorPacks, *errors.AppError) {
 // packs are authored in.
 var titlePreference = []string{"zh-cn", "zh-tw", "ja-jp", "en-us", "und"}
 
-func displayTitle(raw datatypes.JSON) string {
-	title := decodeML(raw)
+func displayTitle(title dto.MultilingualText) string {
 	for _, key := range titlePreference {
 		if value := title[key]; value != "" {
 			return value

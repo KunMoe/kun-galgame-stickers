@@ -1,20 +1,20 @@
 package database
 
 import (
+	"context"
 	"fmt"
-	"log"
-	"log/slog"
 	"net/url"
-	"os"
 	"time"
 
 	"kun-galgame-sticker-api/pkg/config"
 
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const connectTimeout = 10 * time.Second
+
+// SanitizeDSN drops the Prisma-era `schema` parameter, which Postgres refuses
+// as an unknown setting, and defaults sslmode for the private network.
 func SanitizeDSN(dsn string) string {
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -29,39 +29,27 @@ func SanitizeDSN(dsn string) string {
 	return u.String()
 }
 
-func NewPostgres(cfg config.DatabaseConfig, mode string) *gorm.DB {
-	logLevel := logger.Warn
-	if mode == "dev" {
-		logLevel = logger.Info
-	}
-
-	gormLogger := logger.New(
-		log.New(os.Stdout, "\r\n", log.LstdFlags),
-		logger.Config{
-			SlowThreshold:             200 * time.Millisecond,
-			LogLevel:                  logLevel,
-			IgnoreRecordNotFoundError: true,
-			Colorful:                  mode == "dev",
-		},
-	)
-
-	db, err := gorm.Open(postgres.Open(SanitizeDSN(cfg.URL)), &gorm.Config{
-		Logger:                 gormLogger,
-		SkipDefaultTransaction: true,
-	})
+// Connect opens the pool and proves it works: pgxpool connects lazily, and a
+// service that cannot reach its database should fail at boot, not on the first
+// request.
+func Connect(ctx context.Context, cfg config.DatabaseConfig) (*pgxpool.Pool, error) {
+	poolCfg, err := pgxpool.ParseConfig(SanitizeDSN(cfg.URL))
 	if err != nil {
-		panic(fmt.Sprintf("connect postgres: %v", err))
+		return nil, fmt.Errorf("parse database url: %w", err)
 	}
+	poolCfg.MaxConns = int32(cfg.MaxOpenConns)
+	poolCfg.MaxConnLifetime = time.Duration(cfg.ConnMaxLifetime) * time.Second
+	poolCfg.ConnConfig.Tracer = queryTracer{}
 
-	sqlDB, err := db.DB()
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
-		panic(fmt.Sprintf("sql db: %v", err))
+		return nil, fmt.Errorf("open database pool: %w", err)
 	}
-
-	sqlDB.SetMaxOpenConns(cfg.MaxOpenConns)
-	sqlDB.SetMaxIdleConns(cfg.MaxIdleConns)
-	sqlDB.SetConnMaxLifetime(time.Duration(cfg.ConnMaxLifetime) * time.Second)
-
-	slog.Info("database connected")
-	return db
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connect postgres: %w", err)
+	}
+	return pool, nil
 }

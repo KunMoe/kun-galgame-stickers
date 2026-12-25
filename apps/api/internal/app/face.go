@@ -1,13 +1,14 @@
 package app
 
 import (
-	"strings"
+	"fmt"
+	"net/http"
 
+	"kun-galgame-sticker-api/internal/middleware"
 	stickerhandler "kun-galgame-sticker-api/internal/platform/sticker/handler"
+	"kun-galgame-sticker-api/pkg/problem"
 
-	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/cors"
-	"github.com/gofiber/fiber/v3/middleware/etag"
+	"github.com/jub0bs/cors"
 )
 
 // The public developer-platform face (NextMoe doc 08 §16, face name `sticker`).
@@ -36,56 +37,61 @@ import (
 // prefix whose every sibling answers 410.
 const facePrefix = "/v2/sticker"
 
-func isFacePath(c fiber.Ctx) bool {
-	return strings.HasPrefix(c.Path(), facePrefix)
-}
-
 // faceCache matches catalog /v2's public lane verbatim. Every response here is
 // viewer-independent, so a shared cache is correct; the cost is that a request
 // Cloudflare answers is a request the platform never meters. A problem
 // document overrides it with no-store (see problem.Write).
 const faceCache = "public, max-age=300, s-maxage=1800, stale-while-revalidate=3600"
 
-// faceCORS is deliberately not the site's CORS. The site allows one origin and
-// sends credentials; the face is a public read API with no cookies, so it
-// allows any origin and no credentials. Preflight is answered here for
-// completeness, though a browser cannot get one past the gateway: an OPTIONS
-// request carries no API key, so ForwardAuth refuses it before it arrives.
-func faceCORS() fiber.Handler {
-	return cors.New(cors.Config{
-		AllowOrigins: []string{"*"},
-		AllowMethods: []string{fiber.MethodGet, fiber.MethodOptions},
-		AllowHeaders: []string{"X-API-Key", "Authorization", "Accept", "If-None-Match"},
-		ExposeHeaders: []string{
+// newFace mounts the read face. There is no local rate limiter: the gateway
+// already holds each key's budget, and a caller here is an application, whose
+// address says nothing about how many readers are behind it.
+func newFace(h *stickerhandler.Handler) (http.Handler, error) {
+	// Deliberately not the site's CORS. The site allows one origin and sends
+	// credentials; the face is a public read API with no cookies, so it allows
+	// any origin and no credentials. Preflight is answered here for
+	// completeness, though a browser cannot get one past the gateway: an
+	// OPTIONS request carries no API key, so ForwardAuth refuses it before it
+	// arrives.
+	corsMW, err := cors.NewMiddleware(cors.Config{
+		Origins:        []string{"*"},
+		Methods:        []string{http.MethodGet},
+		RequestHeaders: []string{"X-API-Key", "Authorization", "Accept", "If-None-Match"},
+		ResponseHeaders: []string{
 			"ETag", "X-Request-ID", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset",
 			"X-Quota-Limit", "X-Quota-Remaining", "Retry-After",
 		},
-		MaxAge: 86400,
+		MaxAgeInSeconds: 86400,
 	})
-}
+	if err != nil {
+		return nil, fmt.Errorf("face cors: %w", err)
+	}
 
-func faceHeaders(c fiber.Ctx) error {
-	c.Set(fiber.HeaderCacheControl, faceCache)
-	c.Set(fiber.HeaderVary, "Accept-Encoding, Origin")
-	return c.Next()
-}
-
-// mountFace registers the read face. There is no local rate limiter: the only
-// client address this service would ever see is Traefik's, so an IP limiter
-// would put every application on one budget. The gateway holds the real
-// per-key budget.
-func mountFace(app *fiber.App, h *stickerhandler.Handler) {
-	face := app.Group(facePrefix, faceCORS(), faceHeaders, etag.New())
-
+	mux := http.NewServeMux()
 	// Parameters carry the spec's names, which is what a problem document's
 	// errors[0].parameter reports back.
-	face.Get("/packs", h.FaceListPacks)
-	face.Get("/packs/:pack_id", h.FaceGetPack)
-	face.Get("/stickers/:sticker_id", h.FaceGetSticker)
-	face.Get("/characters", h.FaceListCharacters)
-	face.Get("/characters/:character_id", h.FaceGetCharacter)
-	face.Get("/characters/:character_id/stickers", h.FaceCharacterStickers)
-	face.Get("/works", h.FaceListWorks)
-	face.Get("/works/:work_id/packs", h.FaceWorkPacks)
-	face.Get("/tags", h.FaceListTags)
+	handle := func(path string, endpoint func(*http.Request) (any, *problem.Problem)) {
+		mux.Handle("GET "+facePrefix+path, problem.Handle(endpoint))
+	}
+	handle("/packs", h.FaceListPacks)
+	handle("/packs/{pack_id}", h.FaceGetPack)
+	handle("/stickers/{sticker_id}", h.FaceGetSticker)
+	handle("/characters", h.FaceListCharacters)
+	handle("/characters/{character_id}", h.FaceGetCharacter)
+	handle("/characters/{character_id}/stickers", h.FaceCharacterStickers)
+	handle("/works", h.FaceListWorks)
+	handle("/works/{work_id}/packs", h.FaceWorkPacks)
+	handle("/tags", h.FaceListTags)
+
+	return middleware.Chain(
+		middleware.Recover(refuseFace),
+		corsMW.Wrap,
+		middleware.Header("Cache-Control", faceCache),
+		middleware.Header("Vary", "Accept-Encoding, Origin"),
+		middleware.ETag,
+	)(withRefusals(mux, refuseFace)), nil
+}
+
+func refuseFace(w http.ResponseWriter, r *http.Request, status int) {
+	problem.Write(w, r, problem.OfStatus(status, http.StatusText(status)))
 }

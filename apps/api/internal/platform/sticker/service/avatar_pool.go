@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"log/slog"
@@ -37,8 +38,8 @@ const avatarVariant = "128"
 //
 // It is meant to be fetched SERVER-SIDE, once an hour, by each site -- never
 // per render and never by a browser. A few requests a day in total.
-func (s *Service) AvatarPool() (*dto.AvatarPool, *errors.AppError) {
-	hashes, err := s.stickers.AvatarPoolHashes()
+func (s *Service) AvatarPool(ctx context.Context) (*dto.AvatarPool, *errors.AppError) {
+	hashes, err := s.repo.ListAvatarPoolHashes(ctx)
 	if err != nil {
 		slog.Error("avatar pool query failed", "error", err)
 		return nil, errors.ErrInternal("failed to load the avatar pool")

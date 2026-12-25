@@ -1,6 +1,6 @@
 # 表情包站 · 部署指南（Docker + Dokploy）
 
-> 站点是 **Nuxt 4 前端 + Go Fiber API**（与 forum / patch 同构）。生产 compose 是 `web` + `sticker-api` + 一次性 `migrate`。每次 Dokploy `up` 会先跑 migrate（`sticker-api` `depends_on: service_completed_successfully`），和 kungal / moyu / infra 一样，不用手工 migrate。
+> 站点是 **Nuxt 4 前端 + Go API**（标准库 `net/http`）。生产 compose 是 `web` + `sticker-api` + 一次性 `migrate`。每次 Dokploy `up` 会先跑 migrate（`sticker-api` `depends_on: service_completed_successfully`），和 kungal / moyu / infra 一样，不用手工 migrate。
 
 把 **kun-galgame-stickers** 作为 Dokploy 应用接入鲲 Galgame 生态。它自己不拥有任何基础设施，运行时通过**服务名**复用枢纽（nextmoe-infra）的 `postgres` 与 `oauth`。
 
@@ -25,7 +25,7 @@ Internet ─► :443 ─► Traefik(Dokploy) ─► sticker.kungal.com      ─�
 | 项目         | 值                                                                                       |
 | ------------ | ---------------------------------------------------------------------------------------- |
 | 公网域名     | `sticker.kungal.com`                                                                     |
-| 容器         | `web:3000`（Nitro）、`sticker-api:9421`（Fiber）、`migrate`（一次性）                     |
+| 容器         | `web:3000`（Nitro）、`sticker-api:9421`（Go）、`migrate`（一次性）                     |
 | 数据库       | 枢纽 Postgres 上的 `kungalgame_sticker`                                                  |
 | OAuth client | `c5cd7b074804ba134934eb6c175a8f4d`（confidential，已注册）                               |
 | 回调         | `https://sticker.kungal.com/auth/callback`、`http://127.0.0.1:5173/auth/callback`（dev） |
@@ -100,7 +100,7 @@ compose 里已经固定的值（不要在面板里改掉语义）：
 | `NUXT_PUBLIC_OAUTH_FRONTEND_URL`  | `https://account.nextmoe.com`               | 注册页                       |
 | `NUXT_PUBLIC_OAUTH_REDIRECT_URI`  | `https://sticker.kungal.com/auth/callback`  | PKCE 回调                    |
 
-> 浏览器 OAuth 必须走公网 `https://account.nextmoe.com`；API 换 token 走内部 `oauth:9277`。这是 Nuxt + Fiber 拆开之后的分工，不再需要 SvelteKit 时代的 `ORIGIN` / `PROTOCOL_HEADER`。
+> 浏览器 OAuth 必须走公网 `https://account.nextmoe.com`；API 换 token 走内部 `oauth:9277`。这是 Nuxt + Go API 拆开之后的分工，不再需要 SvelteKit 时代的 `ORIGIN` / `PROTOCOL_HEADER`。
 
 ---
 
@@ -175,7 +175,7 @@ curl -s https://sticker.kungal.com/api/healthz           # 若 Traefik 把 /api 
 ```
 
 - 登录：点站内登录 → 跳 `https://account.nextmoe.com/oauth/authorize` → 授权后回 `/auth/callback` → 落地。
-- `sticker-api` 日志应有 Fiber 监听 `:9421`；`web` 是 Nitro `:3000`。不要再找 Prisma / `kun-love-ren`。
+- `sticker-api` 日志应有 `"msg":"listening","addr":":9421"`；`web` 是 Nitro `:3000`。不要再找 Prisma / `kun-love-ren`。
 
 ---
 

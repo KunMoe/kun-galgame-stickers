@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -53,8 +54,8 @@ func NewClient(cfg config.OAuthConfig) *Client {
 	}
 }
 
-func (c *Client) ExchangeCode(code, codeVerifier string) (*Tokens, error) {
-	return c.postProtocol("/oauth/token", map[string]any{
+func (c *Client) ExchangeCode(ctx context.Context, code, codeVerifier string) (*Tokens, error) {
+	return c.postProtocol(ctx, "/oauth/token", map[string]any{
 		"grant_type":    "authorization_code",
 		"code":          code,
 		"redirect_uri":  c.cfg.RedirectURI,
@@ -64,8 +65,8 @@ func (c *Client) ExchangeCode(code, codeVerifier string) (*Tokens, error) {
 	})
 }
 
-func (c *Client) Refresh(refreshToken string) (*Tokens, error) {
-	return c.postProtocol("/oauth/token", map[string]any{
+func (c *Client) Refresh(ctx context.Context, refreshToken string) (*Tokens, error) {
+	return c.postProtocol(ctx, "/oauth/token", map[string]any{
 		"grant_type":    "refresh_token",
 		"refresh_token": refreshToken,
 		"client_id":     c.cfg.ClientID,
@@ -73,12 +74,12 @@ func (c *Client) Refresh(refreshToken string) (*Tokens, error) {
 	})
 }
 
-func (c *Client) Revoke(token string) {
-	_, _ = c.postProtocol("/oauth/revoke", map[string]any{"token": token})
+func (c *Client) Revoke(ctx context.Context, token string) {
+	_, _ = c.postProtocol(ctx, "/oauth/revoke", map[string]any{"token": token})
 }
 
-func (c *Client) FetchUser(accessToken string) (*User, error) {
-	req, err := http.NewRequest(http.MethodGet, c.cfg.ServerURL+"/oauth/userinfo", nil)
+func (c *Client) FetchUser(ctx context.Context, accessToken string) (*User, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.ServerURL+"/oauth/userinfo", nil)
 	if err != nil {
 		return nil, &Error{Message: err.Error()}
 	}
@@ -102,12 +103,12 @@ func (c *Client) FetchUser(accessToken string) (*User, error) {
 	return &user, nil
 }
 
-func (c *Client) postProtocol(path string, payload map[string]any) (*Tokens, error) {
+func (c *Client) postProtocol(ctx context.Context, path string, payload map[string]any) (*Tokens, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, &Error{Message: err.Error()}
 	}
-	req, err := http.NewRequest(http.MethodPost, c.cfg.ServerURL+path, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.ServerURL+path, bytes.NewReader(raw))
 	if err != nil {
 		return nil, &Error{Message: err.Error()}
 	}

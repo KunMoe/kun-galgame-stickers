@@ -5,19 +5,17 @@ import (
 	stderrors "errors"
 	"io"
 	"strings"
+	"uuid"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
-	"kun-galgame-sticker-api/internal/platform/sticker/model"
 	"kun-galgame-sticker-api/internal/platform/sticker/repository"
+	"kun-galgame-sticker-api/internal/platform/sticker/repository/db"
 	"kun-galgame-sticker-api/pkg/errors"
 	"kun-galgame-sticker-api/pkg/imageclient"
-
-	"github.com/google/uuid"
-	"gorm.io/gorm"
 )
 
-func (s *Service) GetSticker(id uuid.UUID, v Viewer) (*dto.Sticker, *errors.AppError) {
-	row, appErr := s.visibleSticker(id, v)
+func (s *Service) GetSticker(ctx context.Context, id uuid.UUID, v Viewer) (*dto.Sticker, *errors.AppError) {
+	row, appErr := s.visibleSticker(ctx, id, v)
 	if appErr != nil {
 		return nil, appErr
 	}
@@ -25,18 +23,18 @@ func (s *Service) GetSticker(id uuid.UUID, v Viewer) (*dto.Sticker, *errors.AppE
 	return &out, nil
 }
 
-func (s *Service) visibleSticker(id uuid.UUID, v Viewer) (*model.Sticker, *errors.AppError) {
-	row, err := s.stickers.Get(id)
+func (s *Service) visibleSticker(ctx context.Context, id uuid.UUID, v Viewer) (*db.Sticker, *errors.AppError) {
+	row, err := s.repo.GetSticker(ctx, id)
 	if err != nil {
-		if stderrors.Is(err, gorm.ErrRecordNotFound) {
+		if stderrors.Is(err, repository.ErrNotFound) {
 			return nil, errors.ErrStickerNotFound()
 		}
 		return nil, errors.ErrInternal("failed to load sticker")
 	}
-	if _, appErr := s.visiblePack(row.PackID, v); appErr != nil {
+	if _, appErr := s.visiblePack(ctx, row.PackID, v); appErr != nil {
 		return nil, errors.ErrStickerNotFound()
 	}
-	return row, nil
+	return &row, nil
 }
 
 func (s *Service) UploadImage(
@@ -47,7 +45,7 @@ func (s *Service) UploadImage(
 	body io.Reader,
 	size int64,
 ) (*dto.UploadResult, *errors.AppError) {
-	if _, appErr := s.editablePack(packID, v); appErr != nil {
+	if _, appErr := s.editablePack(ctx, packID, v); appErr != nil {
 		return nil, appErr
 	}
 	if size > MaxUploadBytes {
@@ -57,8 +55,9 @@ func (s *Service) UploadImage(
 		return nil, errors.ErrImageUnavailable()
 	}
 
-	since := nowMinusDay()
-	recent, err := s.stickers.CountRecentByOwner(v.UID, since)
+	recent, err := s.repo.CountRecentStickersByOwner(ctx, db.CountRecentStickersByOwnerParams{
+		OwnerUID: v.UID, Since: nowMinusDay(),
+	})
 	if err != nil {
 		return nil, errors.ErrInternal("failed to check the upload quota")
 	}
@@ -81,7 +80,7 @@ func (s *Service) UploadImage(
 }
 
 func (s *Service) AddSticker(ctx context.Context, packID uuid.UUID, v Viewer, req dto.CreateStickerRequest) (*dto.Sticker, *errors.AppError) {
-	if _, appErr := s.editablePack(packID, v); appErr != nil {
+	if _, appErr := s.editablePack(ctx, packID, v); appErr != nil {
 		return nil, appErr
 	}
 	hash := strings.TrimSpace(req.ImageHash)
@@ -93,12 +92,13 @@ func (s *Service) AddSticker(ctx context.Context, packID uuid.UUID, v Viewer, re
 	if appErr != nil {
 		return nil, appErr
 	}
-	characterID, characterName, characterImage, appErr := s.resolveCharacter(ctx, req.CatalogCharacterID)
+	character, appErr := s.resolveCharacter(ctx, req.CatalogCharacterID)
 	if appErr != nil {
 		return nil, appErr
 	}
 
-	row := &model.Sticker{
+	params := db.CreateStickerParams{
+		PackID:                packID,
 		ImageHash:             hash,
 		Width:                 req.Width,
 		Height:                req.Height,
@@ -108,31 +108,26 @@ func (s *Service) AddSticker(ctx context.Context, packID uuid.UUID, v Viewer, re
 		CatalogWorkID:         work.ID,
 		CatalogWorkName:       work.Name,
 		CatalogWorkRating:     work.Rating,
-		CatalogCharacterID:    characterID,
-		CatalogCharacterName:  characterName,
-		CatalogCharacterImage: characterImage,
+		CatalogCharacterID:    character.ID,
+		CatalogCharacterName:  character.Name,
+		CatalogCharacterImage: character.Image,
 	}
 	if req.Note != nil {
-		row.Note = truncateRunes(strings.TrimSpace(*req.Note), MaxTextRunes)
+		params.Note = truncateRunes(strings.TrimSpace(*req.Note), MaxTextRunes)
 	}
 
-	if _, err := s.stickers.Append(packID, row, MaxStickersPerPack); err != nil {
-		if repository.IsStickerLimit(err) {
+	row, err := s.repo.AppendSticker(ctx, params, MaxStickersPerPack)
+	if err != nil {
+		if stderrors.Is(err, repository.ErrStickerLimit) {
 			return nil, errors.ErrStickerLimit(MaxStickersPerPack)
 		}
 		return nil, errors.ErrInternal("failed to add sticker")
 	}
 
-	// The first sticker becomes the cover, so a pack is never coverless.
-	if pack, err := s.packs.Get(packID); err == nil && pack.CoverStickerID == nil {
-		pack.CoverStickerID = &row.ID
-		_ = s.packs.Save(pack)
-	}
-
 	if work.ID != nil {
-		s.syncPackSearchText(packID)
+		s.syncPackSearchText(ctx, packID)
 	}
-	out := s.stickerDTO(*row)
+	out := s.stickerDTO(row)
 	return &out, nil
 }
 
@@ -142,10 +137,10 @@ func (s *Service) PatchSticker(
 	v Viewer,
 	req dto.PatchStickerRequest,
 ) (*dto.Sticker, *errors.AppError) {
-	if _, appErr := s.editablePack(packID, v); appErr != nil {
+	if _, appErr := s.editablePack(ctx, packID, v); appErr != nil {
 		return nil, appErr
 	}
-	row, err := s.stickers.Get(stickerID)
+	row, err := s.repo.GetSticker(ctx, stickerID)
 	if err != nil || row.PackID != packID {
 		return nil, errors.ErrStickerNotFound()
 	}
@@ -174,56 +169,57 @@ func (s *Service) PatchSticker(
 		gameChanged = true
 	}
 	if req.CatalogCharacterID != nil {
-		characterID, characterName, characterImage, appErr := s.resolveCharacter(ctx, req.CatalogCharacterID)
+		character, appErr := s.resolveCharacter(ctx, req.CatalogCharacterID)
 		if appErr != nil {
 			return nil, appErr
 		}
-		row.CatalogCharacterID = characterID
-		row.CatalogCharacterName = characterName
-		row.CatalogCharacterImage = characterImage
+		row.CatalogCharacterID = character.ID
+		row.CatalogCharacterName = character.Name
+		row.CatalogCharacterImage = character.Image
 	}
-	if err := s.stickers.Save(row); err != nil {
+	row, err = s.repo.UpdateStickerDetails(ctx, db.UpdateStickerDetailsParams{
+		ID:                    row.ID,
+		Game:                  row.Game,
+		CharacterName:         row.CharacterName,
+		VndbID:                row.VndbID,
+		Note:                  row.Note,
+		CatalogWorkID:         row.CatalogWorkID,
+		CatalogWorkName:       row.CatalogWorkName,
+		CatalogWorkRating:     row.CatalogWorkRating,
+		CatalogCharacterID:    row.CatalogCharacterID,
+		CatalogCharacterName:  row.CatalogCharacterName,
+		CatalogCharacterImage: row.CatalogCharacterImage,
+	})
+	if err != nil {
 		return nil, errors.ErrInternal("failed to save sticker")
 	}
 	if gameChanged {
-		s.syncPackSearchText(packID)
+		s.syncPackSearchText(ctx, packID)
 	}
-	out := s.stickerDTO(*row)
+	out := s.stickerDTO(row)
 	return &out, nil
 }
 
-func (s *Service) DeleteSticker(packID, stickerID uuid.UUID, v Viewer) *errors.AppError {
-	pack, appErr := s.editablePack(packID, v)
+func (s *Service) DeleteSticker(ctx context.Context, packID, stickerID uuid.UUID, v Viewer) *errors.AppError {
+	pack, appErr := s.editablePack(ctx, packID, v)
 	if appErr != nil {
 		return appErr
 	}
 	if appErr := refuseOfficialDelete(pack); appErr != nil {
 		return appErr
 	}
-	if err := s.stickers.Delete(packID, stickerID); err != nil {
-		if stderrors.Is(err, gorm.ErrRecordNotFound) {
+	if err := s.repo.RemoveSticker(ctx, packID, stickerID); err != nil {
+		if stderrors.Is(err, repository.ErrNotFound) {
 			return errors.ErrStickerNotFound()
 		}
 		return errors.ErrInternal("failed to delete sticker")
 	}
-
-	s.syncPackSearchText(packID)
-
-	if pack.CoverStickerID != nil && *pack.CoverStickerID == stickerID {
-		fresh, err := s.stickers.ListByPack(packID)
-		if err == nil {
-			pack.CoverStickerID = nil
-			if len(fresh) > 0 {
-				pack.CoverStickerID = &fresh[0].ID
-			}
-			_ = s.packs.Save(pack)
-		}
-	}
+	s.syncPackSearchText(ctx, packID)
 	return nil
 }
 
-func (s *Service) Reorder(packID uuid.UUID, v Viewer, rawIDs []string) *errors.AppError {
-	if _, appErr := s.editablePack(packID, v); appErr != nil {
+func (s *Service) Reorder(ctx context.Context, packID uuid.UUID, v Viewer, rawIDs []string) *errors.AppError {
+	if _, appErr := s.editablePack(ctx, packID, v); appErr != nil {
 		return appErr
 	}
 	ids := make([]uuid.UUID, 0, len(rawIDs))
@@ -234,8 +230,8 @@ func (s *Service) Reorder(packID uuid.UUID, v Viewer, rawIDs []string) *errors.A
 		}
 		ids = append(ids, id)
 	}
-	if err := s.stickers.Reorder(packID, ids); err != nil {
-		if repository.IsReorderMismatch(err) {
+	if err := s.repo.ReorderStickers(ctx, packID, ids); err != nil {
+		if stderrors.Is(err, repository.ErrReorderMismatch) {
 			return errors.ErrInvalidParams("sticker_ids must list every sticker in the pack exactly once")
 		}
 		return errors.ErrInternal("failed to reorder stickers")

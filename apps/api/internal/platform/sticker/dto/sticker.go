@@ -1,8 +1,11 @@
 package dto
 
-import "kun-galgame-sticker-api/pkg/userclient"
+import (
+	"kun-galgame-sticker-api/internal/platform/sticker/model"
+	"kun-galgame-sticker-api/pkg/userclient"
+)
 
-type MultilingualText map[string]string
+type MultilingualText = model.MultilingualText
 
 type Author struct {
 	ID        int                   `json:"id"`

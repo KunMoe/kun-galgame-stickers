@@ -6,13 +6,12 @@ import (
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/internal/platform/sticker/model"
+	"kun-galgame-sticker-api/internal/platform/sticker/repository/db"
 	"kun-galgame-sticker-api/pkg/perm"
-
-	"gorm.io/datatypes"
 )
 
 func TestViewerVisibility(t *testing.T) {
-	owner := &model.Pack{OwnerUID: 7, Status: model.PackDraft}
+	owner := &db.Pack{OwnerUID: 7, Status: model.PackDraft}
 
 	cases := []struct {
 		name    string
@@ -43,7 +42,7 @@ func TestViewerUIDZeroIsNotAnOwner(t *testing.T) {
 	// owner_uid is never 0, but an anonymous viewer's UID is. Comparing them
 	// without the > 0 guard would hand every anonymous visitor ownership of
 	// any row whose owner failed to resolve.
-	orphan := &model.Pack{OwnerUID: 0, Status: model.PackDraft}
+	orphan := &db.Pack{OwnerUID: 0, Status: model.PackDraft}
 	if (Viewer{}).canEdit(orphan) {
 		t.Fatal("an anonymous viewer must not be able to edit an owner-less pack")
 	}
@@ -52,13 +51,13 @@ func TestViewerUIDZeroIsNotAnOwner(t *testing.T) {
 func TestSanitizeML(t *testing.T) {
 	long := strings.Repeat("鲲", MaxTextRunes+50)
 
-	got := decodeML(sanitizeML(dto.MultilingualText{
+	got := sanitizeML(dto.MultilingualText{
 		"zh-cn":   " 表情包 ",
 		"ZH-TW":   "表情包",
 		"klingon": "nuqneH",
 		"en-us":   "",
 		"ja-jp":   long,
-	}))
+	})
 
 	if got["zh-cn"] != "表情包" {
 		t.Errorf("zh-cn = %q, want trimmed", got["zh-cn"])
@@ -126,15 +125,13 @@ func TestRatingDefaultsToSFW(t *testing.T) {
 	}
 }
 
-func TestOrderAlwaysHasATiebreaker(t *testing.T) {
-	for _, sort := range []string{dto.SortNew, dto.SortHot, dto.SortUpdated, "garbage"} {
-		if !strings.HasSuffix(orderFor(sort), "id DESC") {
-			t.Errorf("orderFor(%q) = %q, must end with the id tiebreaker", sort, orderFor(sort))
-		}
+// The jsonb columns are NOT NULL and a nil map is written as NULL, so clearing
+// every language has to leave an empty document rather than none.
+func TestSanitizeMLNeverReturnsNil(t *testing.T) {
+	if got := sanitizeML(nil); got == nil {
+		t.Error("sanitizeML(nil) = nil, want an empty document")
 	}
 }
-
-func jsonML(raw string) datatypes.JSON { return datatypes.JSON(raw) }
 
 func contains(haystack, needle string) bool { return strings.Contains(haystack, needle) }
 

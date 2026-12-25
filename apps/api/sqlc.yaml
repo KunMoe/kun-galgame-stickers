@@ -1,0 +1,38 @@
+# Regenerate with `pnpm -F @apps/api run generate` after touching a query or a
+# migration. The schema is the migrations themselves, so there is no second
+# description of the database to keep in step; sqlc skips *.down.sql.
+version: '2'
+sql:
+  - engine: postgresql
+    schema: migrations
+    queries: internal/platform/sticker/repository/queries
+    gen:
+      go:
+        package: db
+        out: internal/platform/sticker/repository/db
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        omit_unused_structs: true
+        initialisms: [id, uid]
+        overrides:
+          - db_type: uuid
+            go_type: { import: uuid, type: UUID }
+          - db_type: uuid
+            nullable: true
+            go_type: { import: uuid, type: UUID, pointer: true }
+          - db_type: pg_catalog.int4
+            go_type: int
+          - db_type: pg_catalog.int4
+            nullable: true
+            go_type: { type: int, pointer: true }
+          - db_type: timestamptz
+            go_type: { import: time, type: Time }
+          - db_type: timestamptz
+            nullable: true
+            go_type: { import: time, type: Time, pointer: true }
+          # Every jsonb column here is a {locale: text} document.
+          - db_type: jsonb
+            go_type:
+              import: kun-galgame-sticker-api/internal/platform/sticker/model
+              type: MultilingualText

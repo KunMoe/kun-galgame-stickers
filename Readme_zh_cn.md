@@ -66,14 +66,14 @@
 | ------ | --------------------------------------------------------------------------------------------- |
 | 前端   | [Nuxt 4](https://nuxt.com/) + [KunUI](https://ui.kungal.com/)（`apps/web`）                   |
 | i18n   | `@nuxtjs/i18n` — 默认中文，`/en` 英语，`/ja` 日语                                             |
-| API    | [Go Fiber](https://gofiber.io/) v3（`apps/api`）                                              |
-| 数据库 | PostgreSQL（`kungalgame_sticker`），GORM；SQL 迁移在 `apps/api/migrations`                    |
+| API    | Go 标准库 `net/http`（`apps/api`）                                                            |
+| 数据库 | PostgreSQL（`kungalgame_sticker`），[sqlc](https://sqlc.dev/) + pgx；迁移在 `apps/api/migrations` |
 | 鉴权   | 鲲 OAuth（PKCE、confidential client，RFC 6749 / 6750 / 7009 协议端点）                        |
 | 部署   | Docker 镜像 → GHCR → [Dokploy](https://dokploy.com/)，域名 `sticker.kungal.com`               |
 
 ## 本地开发
 
-需要 Node 24、pnpm 11 和 Go 1.26。复制 `.env.example` 为 `.env`，填入 `KUN_DATABASE_URL` 和 OAuth secret。
+需要 Node 24、pnpm 11 和 Go 1.27。复制 `.env.example` 为 `.env`，填入 `KUN_DATABASE_URL` 和 OAuth secret。
 
 ```bash
 pnpm install
@@ -81,13 +81,14 @@ pnpm migrate      # 首次，针对 kungalgame_sticker
 pnpm dev          # web http://127.0.0.1:5173  ·  api :9421
 pnpm run typecheck
 pnpm run lint
+pnpm run generate # 改动 apps/api 下的 SQL（查询或迁移）之后
 ```
 
 本地登录还需要 OAuth 服务（`.env` 里的 `KUN_OAUTH_SERVER_URL`）。只看表情包列表不需要登录。
 
 ## 部署
 
-生产是共享 `dokploy-network` 上的两个常驻容器：`web`（Nitro）和 `sticker-api`（Fiber）。每次 compose `up` 会先跑一次性 `migrate`，成功后才起 API（和 kungal / moyu / infra 一样，不用手工 migrate）。Traefik 把 `sticker.kungal.com/api` 指到 `sticker-api:9421`，其余指到 `web:3000`。CI 在 `svelte-kit` 分支 push 后构建 `sticker-web` / `sticker-api` / `sticker-migrate`。
+生产是共享 `dokploy-network` 上的两个常驻容器：`web`（Nitro）和 `sticker-api`（Go）。每次 compose `up` 会先跑一次性 `migrate`，成功后才起 API（和 kungal / moyu / infra 一样，不用手工 migrate）。Traefik 把 `sticker.kungal.com/api` 指到 `sticker-api:9421`，其余指到 `web:3000`。CI 在 `svelte-kit` 分支 push 后构建 `sticker-web` / `sticker-api` / `sticker-migrate`。
 
 完整步骤见 [docs/deploy/README.md](docs/deploy/README.md)。
 

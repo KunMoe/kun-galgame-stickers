@@ -48,7 +48,6 @@ type ServerConfig struct {
 type DatabaseConfig struct {
 	URL             string
 	MaxOpenConns    int
-	MaxIdleConns    int
 	ConnMaxLifetime int
 }
 
@@ -74,7 +73,6 @@ func Load() (*Config, error) {
 		Database: DatabaseConfig{
 			URL:             os.Getenv("KUN_DATABASE_URL"),
 			MaxOpenConns:    envInt("DB_MAX_OPEN_CONNS", 25),
-			MaxIdleConns:    envInt("DB_MAX_IDLE_CONNS", 10),
 			ConnMaxLifetime: envInt("DB_CONN_MAX_LIFETIME", 300),
 		},
 		OAuth: OAuthConfig{

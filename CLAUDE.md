@@ -5,9 +5,16 @@
 1. **No background gradients in any UI, ever.** Never use gradient backgrounds in UI design (`bg-gradient-*`, `from-*/via-*/to-*`, `linear-gradient()`, `radial-gradient()`, `conic-gradient()`, etc.); use solid colors from the project's palette.
 2. Prefer KunUI components (`KunButton`, `KunCard`, `KunModal`, …). Do not change KunUI itself — report bugs or missing pieces to the user.
 
-A galgame **emoji pack** site. pnpm workspace: **Nuxt 4 + KunUI** frontend (`apps/web`) and **Go Fiber** API (`apps/api`). i18n is `@nuxtjs/i18n` (`zh-cn` default, `/en`, `/ja`). Database is PostgreSQL `kungalgame_sticker` via GORM; schema changes are SQL files in `apps/api/migrations`. Authentication is an **OAuth RP** of nextmoe-infra (BFF httpOnly cookies; protocol endpoints are RFC-only). Cross-service contracts belong to infra, see `../nextmoe-infra`.
+A galgame **emoji pack** site. pnpm workspace: **Nuxt 4 + KunUI** frontend (`apps/web`) and **Go `net/http`** API (`apps/api`). i18n is `@nuxtjs/i18n` (`zh-cn` default, `/en`, `/ja`). Database is PostgreSQL `kungalgame_sticker` via sqlc + pgx; schema changes are SQL files in `apps/api/migrations`. Authentication is an **OAuth RP** of nextmoe-infra (BFF httpOnly cookies; protocol endpoints are RFC-only). Cross-service contracts belong to infra, see `../nextmoe-infra`.
 
-Frontend layout follows kaguya-web practices: thin SFCs, domain code in `app/features/<domain>/`, `kunFetch` as the only API entry. Backend layout: `internal/platform/<domain>/{dto,handler,model,repository,service}`; handlers own HTTP, services do not import Fiber.
+Frontend layout follows kaguya-web practices: thin SFCs, domain code in `app/features/<domain>/`, `kunFetch` as the only API entry. Backend layout: `internal/platform/<domain>/{dto,handler,model,repository,service}`; handlers own HTTP, services do not import `net/http` server types.
+
+- **Routes** are `http.ServeMux` patterns in `internal/app/router.go` (site) and `face.go` (public face). An endpoint returns `(any, *errors.AppError)` or `(any, *problem.Problem)` and never writes the response itself; `response.Handle` / `problem.Handle` do. Only the streaming downloads are plain `http.HandlerFunc`s.
+- **SQL** lives in `internal/platform/<domain>/repository/queries/*.sql`. `repository/db/` is generated: never edit it, run `pnpm generate` after changing a query **or a migration** and commit the result. Hand-written repository code is for transactions and result shaping only.
+- **Updates name their columns.** Never write back a whole row that was read earlier: it reverts counters changed in between.
+- **Pass the request's `ctx`** into every query and upstream call. Writes run behind `middleware.Detach`, so a closed tab does not stop one half way.
+- **Rate limits count visitors**, by infra's rule: `CF-Connecting-IP`, believed only from a private peer (`middleware/limit.go`). A server-side call made for a visitor must pass that header on, as `kunFetch` does.
+- **Cookies are not evidence.** The access token's signature is not verified here; only the sealed user cookie or the OP's userinfo says who someone is.
 
 ## Core Engineering Principles
 

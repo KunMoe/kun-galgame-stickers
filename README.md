@@ -66,14 +66,14 @@ Images still live as static files in this repo (`apps/web/public/stickers/` for 
 | -------- | -------------------------------------------------------------------------------------------- |
 | Frontend | [Nuxt 4](https://nuxt.com/) + [KunUI](https://ui.kungal.com/) (`apps/web`)                   |
 | i18n     | `@nuxtjs/i18n` — Chinese default, `/en`, `/ja`                                               |
-| API      | [Go Fiber](https://gofiber.io/) v3 (`apps/api`)                                              |
-| Database | PostgreSQL (`kungalgame_sticker`) through GORM; SQL migrations in `apps/api/migrations`      |
+| API      | Go standard library `net/http` (`apps/api`)                                                  |
+| Database | PostgreSQL (`kungalgame_sticker`), [sqlc](https://sqlc.dev/) over pgx; `apps/api/migrations` |
 | Auth     | KUN OAuth (PKCE, confidential client, RFC 6749 / 6750 / 7009 protocol endpoints)             |
 | Deploy   | Docker images → GHCR → [Dokploy](https://dokploy.com/) at `sticker.kungal.com`               |
 
 ## Development
 
-Needs Node 24, pnpm 11, and Go 1.26. Copy `.env.example` to `.env` and fill in `KUN_DATABASE_URL` plus the OAuth secret.
+Needs Node 24, pnpm 11, and Go 1.27. Copy `.env.example` to `.env` and fill in `KUN_DATABASE_URL` plus the OAuth secret.
 
 ```bash
 pnpm install
@@ -81,13 +81,14 @@ pnpm migrate      # first time, against kungalgame_sticker
 pnpm dev          # web http://127.0.0.1:5173  ·  api :9421
 pnpm run typecheck
 pnpm run lint
+pnpm run generate # after editing SQL under apps/api (queries or migrations)
 ```
 
 Login in local dev also needs a running OAuth server (`KUN_OAUTH_SERVER_URL` in `.env`). Pack listing works without it.
 
 ## Deployment
 
-Production is two long-running containers on the shared `dokploy-network`: `web` (Nitro) and `sticker-api` (Fiber). A one-shot `migrate` runs on every compose `up` and gates the API (same pattern as kungal / moyu / infra). Traefik should send `sticker.kungal.com/api` to `sticker-api:9421` and everything else to `web:3000`. CI builds `ghcr.io/kunmoe/sticker-web`, `sticker-api`, and `sticker-migrate` on push to `svelte-kit`.
+Production is two long-running containers on the shared `dokploy-network`: `web` (Nitro) and `sticker-api` (Go). A one-shot `migrate` runs on every compose `up` and gates the API (same pattern as kungal / moyu / infra). Traefik should send `sticker.kungal.com/api` to `sticker-api:9421` and everything else to `web:3000`. CI builds `ghcr.io/kunmoe/sticker-web`, `sticker-api`, and `sticker-migrate` on push to `svelte-kit`.
 
 See [docs/deploy/README.md](docs/deploy/README.md) for the full guide.
 

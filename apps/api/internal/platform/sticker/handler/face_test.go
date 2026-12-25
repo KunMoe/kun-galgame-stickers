@@ -2,22 +2,16 @@ package handler
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"kun-galgame-sticker-api/pkg/problem"
-
-	"github.com/gofiber/fiber/v3"
 )
 
-// The face's parameter parsing gets its own test because the first version of
-// it was silently wrong in a way no build or vet could see: the helpers
-// returned the result of problem.Write, which is nil when the write succeeds,
-// so `if err != nil` never fired. Every refused parameter wrote a problem
-// document, then ran the query anyway and replaced that document with a
-// success body -- a 400 status line over a 200 body. These cases pin the shape
-// of a refusal, not just its status.
+// These cases pin the shape of a refusal, not just its status: a third party
+// writes its error handling against the document.
 
 type probed struct {
 	status  int
@@ -26,68 +20,52 @@ type probed struct {
 	body    map[string]any
 }
 
-// probe mounts the helpers on their own app so a refusal can be observed
-// without a database behind it. A helper that refuses must leave a problem
-// document and nothing else; one that accepts must reach the handler body.
+// probe mounts the helpers on their own mux so a refusal can be observed
+// without a database behind it.
 func probe(t *testing.T, url string) probed {
 	t.Helper()
-	app := fiber.New()
-	app.Get("/packs", func(c fiber.Ctx) error {
-		work, bad := faceCatalogFilter(c, "work")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /packs", problem.Handle(func(r *http.Request) (any, *problem.Problem) {
+		q := r.URL.Query()
+		work, bad := faceCatalogFilter(q, "work")
 		if bad != nil {
-			return problem.Write(c, bad)
+			return nil, bad
 		}
-		page, bad := facePage(c)
+		page, bad := facePage(q)
 		if bad != nil {
-			return problem.Write(c, bad)
+			return nil, bad
 		}
-		if _, bad = faceSort(c); bad != nil {
-			return problem.Write(c, bad)
+		if _, bad = faceSort(q); bad != nil {
+			return nil, bad
 		}
-		if _, bad = faceRatingFilter(c); bad != nil {
-			return problem.Write(c, bad)
+		if _, bad = faceRatingFilter(q); bad != nil {
+			return nil, bad
 		}
-		return c.JSON(fiber.Map{
-			"reached": true, "limit": page.Limit, "offset": page.Offset,
-			"include_total": page.IncludeTotal, "work": work,
-		})
-	})
-	app.Get("/characters/:character_id", func(c fiber.Ctx) error {
-		id, bad := faceCatalogID(c, "character_id")
-		if bad != nil {
-			return problem.Write(c, bad)
-		}
-		return c.JSON(fiber.Map{"reached": true, "id": id})
-	})
-	app.Get("/packs/:pack_id", func(c fiber.Ctx) error {
-		if _, bad := faceUUID(c, "pack_id"); bad != nil {
-			return problem.Write(c, bad)
-		}
-		return c.JSON(fiber.Map{"reached": true})
-	})
+		return map[string]any{
+			"limit": page.Limit, "offset": page.Offset, "include_total": page.IncludeTotal, "work": work,
+		}, nil
+	}))
+	mux.HandleFunc("GET /characters/{character_id}", problem.Handle(func(r *http.Request) (any, *problem.Problem) {
+		id, bad := faceCatalogID(r, "character_id")
+		return map[string]any{"id": id}, bad
+	}))
+	mux.HandleFunc("GET /packs/{pack_id}", problem.Handle(func(r *http.Request) (any, *problem.Problem) {
+		id, bad := faceUUID(r, "pack_id")
+		return map[string]any{"id": id}, bad
+	}))
 
-	res, err := app.Test(httptest.NewRequest(fiber.MethodGet, url, nil))
-	if err != nil {
-		t.Fatalf("request %s: %v", url, err)
-	}
-	defer res.Body.Close()
+	res := httptest.NewRecorder()
+	mux.ServeHTTP(res, httptest.NewRequest(http.MethodGet, url, nil))
 
-	var raw json.RawMessage
-	if err := json.NewDecoder(res.Body).Decode(&raw); err != nil {
+	out := probed{status: res.Code, headers: map[string]string{}}
+	for _, name := range []string{"Content-Type", "Cache-Control", problem.HeaderRequestID} {
+		out.headers[name] = res.Header().Get(name)
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &out.doc); err != nil {
 		t.Fatalf("decode %s: %v", url, err)
 	}
-	out := probed{status: res.StatusCode, headers: map[string]string{}}
-	for _, name := range []string{fiber.HeaderContentType, fiber.HeaderCacheControl, problem.HeaderRequestID} {
-		out.headers[name] = res.Header.Get(name)
-	}
-	if err := json.Unmarshal(raw, &out.doc); err != nil {
+	if err := json.Unmarshal(res.Body.Bytes(), &out.body); err != nil {
 		t.Fatalf("decode %s: %v", url, err)
-	}
-	if err := json.Unmarshal(raw, &out.body); err != nil {
-		t.Fatalf("decode %s: %v", url, err)
-	}
-	if out.body["reached"] == true && res.StatusCode != fiber.StatusOK {
-		t.Fatalf("%s: status %d but the handler body ran anyway", url, res.StatusCode)
 	}
 	return out
 }
@@ -105,6 +83,7 @@ func TestFaceRefusalsAreProblemDocuments(t *testing.T) {
 		{"cursor not ours", "/packs?cursor=abc", problem.CodeInvalidCursor, "cursor"},
 		{"cursor not base64", "/packs?cursor=cur_!!", problem.CodeInvalidCursor, "cursor"},
 		{"cursor not an offset", "/packs?cursor=cur_YWJj", problem.CodeInvalidCursor, "cursor"},
+		{"cursor past any offset", "/packs?cursor=cur_OTk5OTk5OTk5OTk", problem.CodeInvalidCursor, "cursor"},
 		{"include_total is a closed vocabulary", "/packs?include_total=1", problem.CodeInvalidParameter, "include_total"},
 		{"unknown sort", "/packs?sort=weird", problem.CodeInvalidParameter, "sort"},
 		{"nsfw is a closed vocabulary", "/packs?nsfw=maybe", problem.CodeInvalidParameter, "nsfw"},
@@ -118,11 +97,11 @@ func TestFaceRefusalsAreProblemDocuments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := probe(t, tc.url)
 			doc := got.doc
-			if got.status != fiber.StatusBadRequest || doc.Status != fiber.StatusBadRequest {
+			if got.status != http.StatusBadRequest || doc.Status != http.StatusBadRequest {
 				t.Errorf("status = %d, body status = %d, want 400 for both", got.status, doc.Status)
 			}
-			if got.headers[fiber.HeaderContentType] != problem.ContentType {
-				t.Errorf("content-type = %q, want %q", got.headers[fiber.HeaderContentType], problem.ContentType)
+			if got.headers["Content-Type"] != problem.ContentType {
+				t.Errorf("content-type = %q, want %q", got.headers["Content-Type"], problem.ContentType)
 			}
 			if doc.Code != tc.code {
 				t.Errorf("code = %q, want %q", doc.Code, tc.code)
@@ -144,8 +123,8 @@ func TestFaceRefusalsAreProblemDocuments(t *testing.T) {
 				t.Errorf("X-Request-ID = %q, body request_id = %q; they must match",
 					got.headers[problem.HeaderRequestID], doc.RequestID)
 			}
-			if got.headers[fiber.HeaderCacheControl] != "no-store" {
-				t.Errorf("cache-control = %q, a problem must not be shared-cached", got.headers[fiber.HeaderCacheControl])
+			if got.headers["Cache-Control"] != "no-store" {
+				t.Errorf("cache-control = %q, a problem must not be shared-cached", got.headers["Cache-Control"])
 			}
 		})
 	}
@@ -154,7 +133,7 @@ func TestFaceRefusalsAreProblemDocuments(t *testing.T) {
 // errors is [] rather than absent or null when the failure is not about one
 // parameter, and detail is present even then.
 func TestFaceProblemMembersAlwaysPresent(t *testing.T) {
-	raw, err := json.Marshal(problem.OfStatus(fiber.StatusNotFound, "pack not found"))
+	raw, err := json.Marshal(problem.OfStatus(http.StatusNotFound, "pack not found"))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -183,7 +162,7 @@ func TestFaceAcceptsWhatItShould(t *testing.T) {
 		"/packs/0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b": {},
 	} {
 		got := probe(t, url)
-		if got.status != fiber.StatusOK {
+		if got.status != http.StatusOK {
 			t.Errorf("%s: status = %d (%s), want 200", url, got.status, got.doc.Code)
 			continue
 		}

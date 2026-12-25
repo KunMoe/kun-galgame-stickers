@@ -1,38 +1,26 @@
 package handler
 
 import (
+	"net/http"
 	"strings"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
-	"kun-galgame-sticker-api/pkg/response"
-
-	"github.com/gofiber/fiber/v3"
+	"kun-galgame-sticker-api/pkg/errors"
+	"kun-galgame-sticker-api/pkg/request"
 )
 
-func (h *Handler) ListNotifications(c fiber.Ctx) error {
-	page, appErr := h.svc.Notifications(c.Context(), viewer(c), strings.TrimSpace(c.Query("cursor")))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, page)
+func (h *Handler) ListNotifications(r *http.Request) (any, *errors.AppError) {
+	return h.svc.Notifications(r.Context(), viewer(r), strings.TrimSpace(r.URL.Query().Get("cursor")))
 }
 
-func (h *Handler) UnreadNotificationCount(c fiber.Ctx) error {
-	count, appErr := h.svc.UnreadNotificationCount(c.Context(), viewer(c))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, count)
+func (h *Handler) UnreadNotificationCount(r *http.Request) (any, *errors.AppError) {
+	return h.svc.UnreadNotificationCount(r.Context(), viewer(r))
 }
 
-func (h *Handler) MarkNotificationsRead(c fiber.Ctx) error {
-	req, appErr := parseBody[dto.NotificationReadRequest](c)
+func (h *Handler) MarkNotificationsRead(r *http.Request) (any, *errors.AppError) {
+	req, appErr := request.JSON[dto.NotificationReadRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	count, appErr := h.svc.MarkNotificationsRead(c.Context(), viewer(c), req.IDs, req.All)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, count)
+	return h.svc.MarkNotificationsRead(r.Context(), viewer(r), req.IDs, req.All)
 }

@@ -2,30 +2,21 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"strconv"
 	"strings"
+	"uuid"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/internal/platform/sticker/model"
+	"kun-galgame-sticker-api/internal/platform/sticker/repository/db"
 	"kun-galgame-sticker-api/pkg/catalogclient"
 	"kun-galgame-sticker-api/pkg/errors"
-
-	"gorm.io/datatypes"
 )
 
 // catalogName wraps the shared fold into this package's DTO type. The mapping
 // itself lives in catalogclient because the backfill command needs the same one.
 func catalogName(displayName string, localized map[string]catalogclient.LocalizedText, latin *string) dto.MultilingualText {
 	return catalogclient.LocalizedName(displayName, localized, latin)
-}
-
-func encodeML(in dto.MultilingualText) datatypes.JSON {
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return datatypes.JSON("{}")
-	}
-	return datatypes.JSON(raw)
 }
 
 // imageURL is the single gate on catalog imagery. catalog rates an image
@@ -51,40 +42,43 @@ func parseCatalogID(raw string) *int64 {
 	return &id
 }
 
-// workDTO and characterDTO render the snapshot the database holds. They never
-// reach for catalog: a list page must stay renderable while it is down.
 // workSnapshot is what a row stores about a catalog work. It travels as one
 // value because the caller writes all of it or none of it.
 type workSnapshot struct {
 	ID     *int64
-	Name   datatypes.JSON
+	Name   dto.MultilingualText
 	Cover  string
 	Rating string
 }
 
-func emptyWorkSnapshot() workSnapshot {
-	return workSnapshot{Name: datatypes.JSON("{}")}
+// characterSnapshot is the same for a catalog character.
+type characterSnapshot struct {
+	ID    *int64
+	Name  dto.MultilingualText
+	Image string
 }
 
-func workDTO(id *int64, name datatypes.JSON, cover, rating string) *dto.CatalogWork {
+// workDTO and characterDTO render the snapshot the database holds. They never
+// reach for catalog: a list page must stay renderable while it is down.
+func workDTO(id *int64, name dto.MultilingualText, cover, rating string) *dto.CatalogWork {
 	if id == nil {
 		return nil
 	}
 	return &dto.CatalogWork{
 		ID:            *id,
-		Name:          decodeML(name),
+		Name:          name.NonEmpty(),
 		CoverURL:      cover,
 		ContentRating: rating,
 	}
 }
 
-func characterDTO(id *int64, name datatypes.JSON, image string) *dto.CatalogCharacter {
+func characterDTO(id *int64, name dto.MultilingualText, image string) *dto.CatalogCharacter {
 	if id == nil {
 		return nil
 	}
 	return &dto.CatalogCharacter{
 		ID:       *id,
-		Name:     decodeML(name),
+		Name:     name.NonEmpty(),
 		ImageURL: image,
 	}
 }
@@ -94,7 +88,7 @@ func characterDTO(id *int64, name datatypes.JSON, image string) *dto.CatalogChar
 // not a silently dropped field.
 func (s *Service) resolveWork(ctx context.Context, id *int64) (workSnapshot, *errors.AppError) {
 	if id == nil || *id <= 0 {
-		return emptyWorkSnapshot(), nil
+		return workSnapshot{Name: dto.MultilingualText{}}, nil
 	}
 	if !s.catalog.Configured() {
 		return workSnapshot{}, errors.ErrCatalogUnavailable()
@@ -106,31 +100,33 @@ func (s *Service) resolveWork(ctx context.Context, id *int64) (workSnapshot, *er
 		}
 		return workSnapshot{}, errors.ErrCatalogUnavailable()
 	}
-	name := catalogName(work.DisplayName, work.Localized, work.Latin)
 	return workSnapshot{
 		ID:     id,
-		Name:   encodeML(name),
+		Name:   catalogName(work.DisplayName, work.Localized, work.Latin),
 		Cover:  imageURL(work.Cover),
 		Rating: work.ContentRating,
 	}, nil
 }
 
-func (s *Service) resolveCharacter(ctx context.Context, id *int64) (*int64, datatypes.JSON, string, *errors.AppError) {
+func (s *Service) resolveCharacter(ctx context.Context, id *int64) (characterSnapshot, *errors.AppError) {
 	if id == nil || *id <= 0 {
-		return nil, datatypes.JSON("{}"), "", nil
+		return characterSnapshot{Name: dto.MultilingualText{}}, nil
 	}
 	if !s.catalog.Configured() {
-		return nil, nil, "", errors.ErrCatalogUnavailable()
+		return characterSnapshot{}, errors.ErrCatalogUnavailable()
 	}
 	character, err := s.catalog.CharacterDetail(ctx, *id)
 	if err != nil {
 		if catalogclient.Missing(err) {
-			return nil, nil, "", errors.ErrInvalidParams("no such catalog character")
+			return characterSnapshot{}, errors.ErrInvalidParams("no such catalog character")
 		}
-		return nil, nil, "", errors.ErrCatalogUnavailable()
+		return characterSnapshot{}, errors.ErrCatalogUnavailable()
 	}
-	name := catalogName(character.DisplayName, character.Localized, character.Latin)
-	return id, encodeML(name), imageURL(character.Image), nil
+	return characterSnapshot{
+		ID:    id,
+		Name:  catalogName(character.DisplayName, character.Localized, character.Latin),
+		Image: imageURL(character.Image),
+	}, nil
 }
 
 // SearchWorks and WorkRoster back the editor's two pickers. They are thin
@@ -198,7 +194,9 @@ func (s *Service) WorkRoster(ctx context.Context, workID int64) ([]dto.CatalogCh
 // optional -- when the upstream is down the page still lists the stickers,
 // using the name snapshot they carry.
 func (s *Service) CharacterPage(ctx context.Context, characterID int64, viewer Viewer) (*dto.CharacterPage, *errors.AppError) {
-	rows, err := s.stickers.ByCatalogCharacter(characterID, characterStickerLimit)
+	rows, err := s.repo.ListStickersByCharacter(ctx, db.ListStickersByCharacterParams{
+		CharacterID: characterID, RowLimit: characterStickerLimit,
+	})
 	if err != nil {
 		return nil, errors.ErrInternal("failed to load stickers")
 	}
@@ -227,7 +225,7 @@ func (s *Service) CharacterPage(ctx context.Context, characterID int64, viewer V
 			Height:   row.Height,
 		})
 		if len(out.Character.Name) == 0 {
-			out.Character.Name = decodeML(row.CatalogCharacterName)
+			out.Character.Name = row.CatalogCharacterName.NonEmpty()
 			out.Character.ImageURL = row.CatalogCharacterImage
 		}
 	}
@@ -259,21 +257,20 @@ func (s *Service) CharacterPage(ctx context.Context, characterID int64, viewer V
 // packsForStickers loads the packs those stickers belong to and drops the ones
 // this viewer may not see, so an unpublished pack never leaks a sticker
 // through the character page.
-func (s *Service) packsForStickers(ctx context.Context, rows []model.Sticker, viewer Viewer) (map[string]dto.Pack, *errors.AppError) {
-	ids := make([]string, 0, len(rows))
-	seen := map[string]bool{}
+func (s *Service) packsForStickers(ctx context.Context, rows []db.Sticker, viewer Viewer) (map[string]dto.Pack, *errors.AppError) {
+	ids := make([]uuid.UUID, 0, len(rows))
+	seen := map[uuid.UUID]bool{}
 	for _, row := range rows {
-		key := row.PackID.String()
-		if !seen[key] {
-			seen[key] = true
-			ids = append(ids, key)
+		if !seen[row.PackID] {
+			seen[row.PackID] = true
+			ids = append(ids, row.PackID)
 		}
 	}
-	packs, err := s.packs.ByIDs(ids)
+	packs, err := s.repo.ListPacksByIDs(ctx, ids)
 	if err != nil {
 		return nil, errors.ErrInternal("failed to load packs")
 	}
-	visible := make([]model.Pack, 0, len(packs))
+	visible := make([]db.Pack, 0, len(packs))
 	for _, pack := range packs {
 		if pack.Status == model.PackPublished || viewer.canSeeUnpublished(&pack) {
 			visible = append(visible, pack)

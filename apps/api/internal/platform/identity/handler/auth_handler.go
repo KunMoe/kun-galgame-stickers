@@ -1,50 +1,50 @@
 package handler
 
 import (
-	"encoding/json"
+	"net/http"
 
 	"kun-galgame-sticker-api/internal/middleware"
 	"kun-galgame-sticker-api/internal/platform/identity/dto"
 	"kun-galgame-sticker-api/internal/platform/identity/service"
 	"kun-galgame-sticker-api/pkg/errors"
+	"kun-galgame-sticker-api/pkg/request"
 	"kun-galgame-sticker-api/pkg/response"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 type AuthHandler struct {
-	svc    *service.AuthService
-	secure bool
+	svc     *service.AuthService
+	session *middleware.Session
 }
 
-func New(svc *service.AuthService, secure bool) *AuthHandler {
-	return &AuthHandler{svc: svc, secure: secure}
+func New(svc *service.AuthService, session *middleware.Session) *AuthHandler {
+	return &AuthHandler{svc: svc, session: session}
 }
 
-func (h *AuthHandler) Callback(c fiber.Ctx) error {
-	var req dto.CallbackRequest
-	if err := json.Unmarshal(c.Body(), &req); err != nil {
-		return response.Error(c, errors.ErrBadRequest("invalid body"))
-	}
-	tokens, user, appErr := h.svc.Callback(req.Code, req.CodeVerifier)
+func (h *AuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
+	req, appErr := request.JSON[dto.CallbackRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		response.Error(w, errors.ErrBadRequest("invalid body"))
+		return
 	}
-	middleware.PersistSession(c, tokens.AccessToken, tokens.RefreshToken, tokens.ExpiresIn, user, h.secure)
-	return response.OK(c, h.svc.Me(c.Context(), user))
+	tokens, user, appErr := h.svc.Callback(r.Context(), req.Code, req.CodeVerifier)
+	if appErr != nil {
+		response.Error(w, appErr)
+		return
+	}
+	h.session.Persist(w, tokens, user)
+	response.OK(w, h.svc.Me(r.Context(), user))
 }
 
-func (h *AuthHandler) Logout(c fiber.Ctx) error {
-	refresh := c.Cookies(middleware.CookieRefresh)
-	h.svc.Revoke(refresh)
-	middleware.ClearSession(c, h.secure)
-	return response.OK(c, nil)
+func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
+	h.svc.Revoke(r.Context(), h.session.RefreshToken(r))
+	h.session.Clear(w)
+	response.OK(w, nil)
 }
 
-func (h *AuthHandler) Me(c fiber.Ctx) error {
-	user := middleware.CurrentUser(c)
+func (h *AuthHandler) Me(r *http.Request) (any, *errors.AppError) {
+	user := middleware.CurrentUser(r.Context())
 	if user == nil {
-		return response.Error(c, errors.ErrUnauthorized("not signed in"))
+		return nil, errors.ErrUnauthorized("not signed in")
 	}
-	return response.OK(c, h.svc.Me(c.Context(), user))
+	return h.svc.Me(r.Context(), user), nil
 }

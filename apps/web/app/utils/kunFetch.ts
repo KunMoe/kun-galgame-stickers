@@ -45,8 +45,13 @@ interface KunFetchOptions extends Record<string, unknown> {
 export const kunFetch = async <T>(path: string, options?: KunFetchOptions): Promise<T> => {
   const headers = new Headers(options?.headers)
   if (import.meta.server) {
-    const forwarded = extractForwardedCookies(useRequestHeaders(['cookie']).cookie)
+    // The API rate-limits by visitor. Without the address, every page this
+    // server renders would spend the budget of one container.
+    const incoming = useRequestHeaders(['cookie', 'cf-connecting-ip'])
+    const forwarded = extractForwardedCookies(incoming.cookie)
     if (forwarded) headers.set('cookie', forwarded)
+    const visitor = incoming['cf-connecting-ip']
+    if (visitor) headers.set('cf-connecting-ip', visitor)
   }
 
   let resp: KunApiResponse<T>

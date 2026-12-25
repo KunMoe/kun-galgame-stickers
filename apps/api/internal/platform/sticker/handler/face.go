@@ -1,16 +1,16 @@
 package handler
 
 import (
+	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"uuid"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/internal/platform/sticker/repository"
 	"kun-galgame-sticker-api/pkg/errors"
 	"kun-galgame-sticker-api/pkg/problem"
-
-	"github.com/gofiber/fiber/v3"
-	"github.com/google/uuid"
 )
 
 // Handlers for the public developer-platform face. Two things separate them
@@ -18,23 +18,19 @@ import (
 // {code, message, data} envelope, and failures are RFC 9457 problem documents.
 // Authentication is not among them -- the gateway terminates it, and by the
 // time a request arrives here it has already been keyed, budgeted and metered.
-//
-// The parameter helpers below answer a *problem.Problem that is either nil or
-// a refusal the caller still has to write. They must not write it themselves:
-// the first version returned the result of problem.Write, which is nil on
-// success, so `if err != nil` never fired, the handler ran the query anyway
-// and the second write replaced the problem document with a success body
-// under a 400 status line.
 
 const (
 	faceDefaultLimit = 20
 	faceMaxLimit     = 100
 )
 
-// faceFail translates a service error into a problem document. The service
+// faceResult translates a service error into a problem document. The service
 // speaks the site's error codes because it is shared with the site.
-func faceFail(c fiber.Ctx, err *errors.AppError) error {
-	return problem.Write(c, problem.OfStatus(err.StatusCode, err.Message))
+func faceResult(out any, appErr *errors.AppError) (any, *problem.Problem) {
+	if appErr != nil {
+		return nil, problem.OfStatus(appErr.StatusCode, appErr.Message)
+	}
+	return out, nil
 }
 
 func invalid(name, reason, detail string) *problem.Problem {
@@ -45,8 +41,8 @@ func invalid(name, reason, detail string) *problem.Problem {
 // third party writing a paging loop needs to be told its page size was
 // refused, where a browser just wants the biggest page it may have.
 // LIMIT_TOO_LARGE is catalog's code for exactly this.
-func faceLimit(c fiber.Ctx) (int, *problem.Problem) {
-	raw := strings.TrimSpace(c.Query("limit"))
+func faceLimit(q url.Values) (int, *problem.Problem) {
+	raw := strings.TrimSpace(q.Get("limit"))
 	if raw == "" {
 		return faceDefaultLimit, nil
 	}
@@ -64,8 +60,8 @@ func faceLimit(c fiber.Ctx) (int, *problem.Problem) {
 	return n, nil
 }
 
-func faceCursor(c fiber.Ctx) (int, *problem.Problem) {
-	raw := strings.TrimSpace(c.Query("cursor"))
+func faceCursor(q url.Values) (int, *problem.Problem) {
+	raw := strings.TrimSpace(q.Get("cursor"))
 	if raw == "" {
 		return 0, nil
 	}
@@ -78,16 +74,16 @@ func faceCursor(c fiber.Ctx) (int, *problem.Problem) {
 }
 
 // facePage reads the three parameters every collection on the face shares.
-func facePage(c fiber.Ctx) (dto.FacePage, *problem.Problem) {
-	limit, bad := faceLimit(c)
+func facePage(q url.Values) (dto.FacePage, *problem.Problem) {
+	limit, bad := faceLimit(q)
 	if bad != nil {
 		return dto.FacePage{}, bad
 	}
-	offset, bad := faceCursor(c)
+	offset, bad := faceCursor(q)
 	if bad != nil {
 		return dto.FacePage{}, bad
 	}
-	includeTotal, _, bad := faceBool(c, "include_total")
+	includeTotal, bad := faceBool(q, "include_total")
 	if bad != nil {
 		return dto.FacePage{}, bad
 	}
@@ -97,29 +93,27 @@ func facePage(c fiber.Ctx) (dto.FacePage, *problem.Problem) {
 // faceBool is a closed vocabulary, as catalog's flags are: absent means the
 // default, and anything other than true or false is a client error rather than
 // a silent false.
-func faceBool(c fiber.Ctx, name string) (value, set bool, bad *problem.Problem) {
-	switch strings.TrimSpace(c.Query(name)) {
-	case "":
-		return false, false, nil
+func faceBool(q url.Values, name string) (bool, *problem.Problem) {
+	switch strings.TrimSpace(q.Get(name)) {
+	case "", "false":
+		return false, nil
 	case "true":
-		return true, true, nil
-	case "false":
-		return false, true, nil
+		return true, nil
 	}
-	return false, false, invalid(name, problem.ReasonInvalidFormat, name+" must be true or false")
+	return false, invalid(name, problem.ReasonInvalidFormat, name+" must be true or false")
 }
 
 // faceCatalogID parses a catalog id from the path. Route parameters are named
 // as the spec names them, so the name that fails is the name a caller reads.
-func faceCatalogID(c fiber.Ctx, name string) (int64, *problem.Problem) {
-	return parseCatalogID(name, c.Params(name))
+func faceCatalogID(r *http.Request, name string) (int64, *problem.Problem) {
+	return parseCatalogID(name, r.PathValue(name))
 }
 
 // faceCatalogFilter is faceCatalogID for an optional query filter. It refuses
 // a malformed value instead of dropping the filter, which would answer the
 // unfiltered collection as though it were the filtered one.
-func faceCatalogFilter(c fiber.Ctx, name string) (int64, *problem.Problem) {
-	raw := c.Query(name)
+func faceCatalogFilter(q url.Values, name string) (int64, *problem.Problem) {
+	raw := q.Get(name)
 	if strings.TrimSpace(raw) == "" {
 		return 0, nil
 	}
@@ -134,16 +128,16 @@ func parseCatalogID(name, raw string) (int64, *problem.Problem) {
 	return id, nil
 }
 
-func faceUUID(c fiber.Ctx, name string) (uuid.UUID, *problem.Problem) {
-	id, appErr := uuidParam(c, name)
+func faceUUID(r *http.Request, name string) (uuid.UUID, *problem.Problem) {
+	id, appErr := uuidParam(r, name)
 	if appErr != nil {
-		return uuid.Nil, invalid(name, problem.ReasonInvalidFormat, appErr.Message)
+		return uuid.Nil(), invalid(name, problem.ReasonInvalidFormat, appErr.Message)
 	}
 	return id, nil
 }
 
-func faceSort(c fiber.Ctx) (string, *problem.Problem) {
-	raw := strings.TrimSpace(c.Query("sort"))
+func faceSort(q url.Values) (string, *problem.Problem) {
+	raw := strings.TrimSpace(q.Get("sort"))
 	if raw != "" && raw != dto.SortNew && raw != dto.SortHot {
 		return "", invalid("sort", problem.ReasonUnknownValue, "sort must be new or hot")
 	}
@@ -152,8 +146,8 @@ func faceSort(c fiber.Ctx) (string, *problem.Problem) {
 
 // faceRatingFilter turns the nsfw flag into this site's rating filter. Absent
 // or false hides r18 packs, matching catalog's nsfw parameter exactly.
-func faceRatingFilter(c fiber.Ctx) (string, *problem.Problem) {
-	nsfw, _, bad := faceBool(c, "nsfw")
+func faceRatingFilter(q url.Values) (string, *problem.Problem) {
+	nsfw, bad := faceBool(q, "nsfw")
 	if bad != nil {
 		return "", bad
 	}
@@ -163,157 +157,123 @@ func faceRatingFilter(c fiber.Ctx) (string, *problem.Problem) {
 	return dto.RatingFilterSFW, nil
 }
 
-func (h *Handler) FaceListPacks(c fiber.Ctx) error {
-	work, bad := faceCatalogFilter(c, "work")
+func (h *Handler) FaceListPacks(r *http.Request) (any, *problem.Problem) {
+	work, bad := faceCatalogFilter(r.URL.Query(), "work")
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	return h.faceListPacks(c, work)
+	return h.faceListPacks(r, work)
 }
 
 // faceListPacks is shared by /packs and /works/{work_id}/packs, which differ
 // only in where the work filter comes from.
-func (h *Handler) faceListPacks(c fiber.Ctx, work int64) error {
-	page, bad := facePage(c)
+func (h *Handler) faceListPacks(r *http.Request, work int64) (any, *problem.Problem) {
+	q := r.URL.Query()
+	page, bad := facePage(q)
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	sort, bad := faceSort(c)
+	sort, bad := faceSort(q)
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	rating, bad := faceRatingFilter(c)
+	rating, bad := faceRatingFilter(q)
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	official, officialSet, bad := faceBool(c, "official")
+	official, bad := faceBool(q, "official")
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	linked, linkedSet, bad := faceBool(c, "linked")
+	linked, bad := faceBool(q, "linked")
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
 
-	query := dto.ListQuery{
+	return faceResult(h.svc.FaceListPacks(r.Context(), dto.ListQuery{
 		Sort:             sort,
-		Search:           faceSearch(c),
-		Tag:              repository.Slugify(c.Query("tag")),
+		Search:           searchQuery(q),
+		Tag:              repository.Slugify(q.Get("tag")),
 		Rating:           rating,
-		OfficialOnly:     officialSet && official,
-		LinkedOnly:       linkedSet && linked,
+		OfficialOnly:     official,
+		LinkedOnly:       linked,
 		AnyCatalogWorkID: work,
-	}
-	out, appErr := h.svc.FaceListPacks(c.Context(), query, page)
-	if appErr != nil {
-		return faceFail(c, appErr)
-	}
-	return c.JSON(out)
+	}, page))
 }
 
-func (h *Handler) FaceGetPack(c fiber.Ctx) error {
-	id, bad := faceUUID(c, "pack_id")
+func (h *Handler) FaceGetPack(r *http.Request) (any, *problem.Problem) {
+	id, bad := faceUUID(r, "pack_id")
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	out, appErr := h.svc.FaceGetPack(c.Context(), id)
-	if appErr != nil {
-		return faceFail(c, appErr)
-	}
-	return c.JSON(out)
+	return faceResult(h.svc.FaceGetPack(r.Context(), id))
 }
 
-func (h *Handler) FaceGetSticker(c fiber.Ctx) error {
-	id, bad := faceUUID(c, "sticker_id")
+func (h *Handler) FaceGetSticker(r *http.Request) (any, *problem.Problem) {
+	id, bad := faceUUID(r, "sticker_id")
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	out, appErr := h.svc.FaceGetSticker(id)
-	if appErr != nil {
-		return faceFail(c, appErr)
-	}
-	return c.JSON(out)
+	return faceResult(h.svc.FaceGetSticker(r.Context(), id))
 }
 
-func (h *Handler) FaceListCharacters(c fiber.Ctx) error {
-	page, bad := facePage(c)
+func (h *Handler) FaceListCharacters(r *http.Request) (any, *problem.Problem) {
+	q := r.URL.Query()
+	page, bad := facePage(q)
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	work, bad := faceCatalogFilter(c, "work")
+	work, bad := faceCatalogFilter(q, "work")
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	out, appErr := h.svc.FaceCharacters(faceSearch(c), work, page)
-	if appErr != nil {
-		return faceFail(c, appErr)
-	}
-	return c.JSON(out)
+	return faceResult(h.svc.FaceCharacters(r.Context(), searchQuery(q), work, page))
 }
 
-func (h *Handler) FaceGetCharacter(c fiber.Ctx) error {
-	id, bad := faceCatalogID(c, "character_id")
+func (h *Handler) FaceGetCharacter(r *http.Request) (any, *problem.Problem) {
+	id, bad := faceCatalogID(r, "character_id")
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	out, appErr := h.svc.FaceCharacter(id)
-	if appErr != nil {
-		return faceFail(c, appErr)
-	}
-	return c.JSON(out)
+	return faceResult(h.svc.FaceCharacter(r.Context(), id))
 }
 
-func (h *Handler) FaceCharacterStickers(c fiber.Ctx) error {
-	id, bad := faceCatalogID(c, "character_id")
+func (h *Handler) FaceCharacterStickers(r *http.Request) (any, *problem.Problem) {
+	id, bad := faceCatalogID(r, "character_id")
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	page, bad := facePage(c)
+	page, bad := facePage(r.URL.Query())
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	out, appErr := h.svc.FaceCharacterStickers(id, page)
-	if appErr != nil {
-		return faceFail(c, appErr)
-	}
-	return c.JSON(out)
+	return faceResult(h.svc.FaceCharacterStickers(r.Context(), id, page))
 }
 
-func (h *Handler) FaceListWorks(c fiber.Ctx) error {
-	page, bad := facePage(c)
+func (h *Handler) FaceListWorks(r *http.Request) (any, *problem.Problem) {
+	q := r.URL.Query()
+	page, bad := facePage(q)
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	out, appErr := h.svc.FaceWorks(faceSearch(c), page)
-	if appErr != nil {
-		return faceFail(c, appErr)
-	}
-	return c.JSON(out)
+	return faceResult(h.svc.FaceWorks(r.Context(), searchQuery(q), page))
 }
 
 // FaceWorkPacks is /packs?work= under the path a caller holding a catalog work
 // id reaches for. "About this work" means the pack declares it or holds a
 // sticker of it -- the same relation the work index counts.
-func (h *Handler) FaceWorkPacks(c fiber.Ctx) error {
-	id, bad := faceCatalogID(c, "work_id")
+func (h *Handler) FaceWorkPacks(r *http.Request) (any, *problem.Problem) {
+	id, bad := faceCatalogID(r, "work_id")
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	return h.faceListPacks(c, id)
+	return h.faceListPacks(r, id)
 }
 
-func (h *Handler) FaceListTags(c fiber.Ctx) error {
-	page, bad := facePage(c)
+func (h *Handler) FaceListTags(r *http.Request) (any, *problem.Problem) {
+	page, bad := facePage(r.URL.Query())
 	if bad != nil {
-		return problem.Write(c, bad)
+		return nil, bad
 	}
-	out, appErr := h.svc.FaceTags(page)
-	if appErr != nil {
-		return faceFail(c, appErr)
-	}
-	return c.JSON(out)
-}
-
-func faceSearch(c fiber.Ctx) string {
-	return truncate(strings.TrimSpace(c.Query("q")), maxSearchLen)
+	return faceResult(h.svc.FaceTags(r.Context(), page))
 }

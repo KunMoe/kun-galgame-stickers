@@ -37,10 +37,8 @@ type ListQuery struct {
 	// so the narrow filter answers nothing for them.
 	AnyCatalogWorkID int64
 
-	// OwnerUID scopes the list to one author. ViewerUID is who is asking --
-	// only an author sees their own drafts.
-	OwnerUID  int
-	ViewerUID int
+	// OwnerUID scopes the list to one author.
+	OwnerUID int
 }
 
 // A catalog id of 0 clears the link. JSON cannot tell an absent pointer from

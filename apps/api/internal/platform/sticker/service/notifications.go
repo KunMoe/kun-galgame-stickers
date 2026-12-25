@@ -4,13 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
+	"uuid"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/pkg/communityclient"
 	"kun-galgame-sticker-api/pkg/errors"
 	"kun-galgame-sticker-api/pkg/userclient"
-
-	"github.com/google/uuid"
 )
 
 const (
@@ -49,7 +48,7 @@ func (s *Service) Notifications(ctx context.Context, v Viewer, cursor string) (*
 			actorIDs = append(actorIDs, row.ActorID)
 		}
 	}
-	packs, lookupErr := s.packRefs(anchorIDs)
+	packs, lookupErr := s.packRefs(ctx, anchorIDs)
 	if lookupErr != nil {
 		slog.Error("notification lookup failed", "error", lookupErr)
 		return nil, errors.ErrInternal("notification lookup failed")
@@ -157,7 +156,7 @@ func (s *Service) SetPackCommentNotification(
 	level int,
 	v Viewer,
 ) (*dto.CommentViewerState, *errors.AppError) {
-	pack, appErr := s.visiblePack(packID, v)
+	pack, appErr := s.visiblePack(ctx, packID, v)
 	if appErr != nil {
 		return nil, appErr
 	}

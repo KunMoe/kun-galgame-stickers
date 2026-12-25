@@ -12,6 +12,7 @@
     "build:api": "pnpm -F @apps/api run build",
     "lint": "pnpm -F web run lint",
     "typecheck": "pnpm -F web run typecheck",
+    "generate": "pnpm -F @apps/api run generate",
     "vet": "pnpm -F @apps/api run vet",
     "migrate": "pnpm -F @apps/api run migrate"
   },

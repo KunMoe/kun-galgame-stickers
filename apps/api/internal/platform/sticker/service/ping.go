@@ -42,7 +42,7 @@ func (s *Service) StartRefPing(ctx context.Context) {
 }
 
 func (s *Service) PingHashes(ctx context.Context) {
-	hashes, err := s.stickers.ListImageHashes()
+	hashes, err := s.repo.ListImageHashes(ctx)
 	if err != nil {
 		slog.Error("refping: list hashes", "error", err)
 		return

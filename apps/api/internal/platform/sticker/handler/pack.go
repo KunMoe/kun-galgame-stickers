@@ -1,175 +1,125 @@
 package handler
 
 import (
-	"bufio"
-	"context"
 	"fmt"
 	"log/slog"
-	"strconv"
+	"net/http"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/pkg/errors"
+	"kun-galgame-sticker-api/pkg/request"
 	"kun-galgame-sticker-api/pkg/response"
-
-	"github.com/gofiber/fiber/v3"
 )
 
-func (h *Handler) ListPacks(c fiber.Ctx) error {
-	page, appErr := h.svc.List(c.Context(), listQuery(c), viewer(c))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, page)
+func (h *Handler) ListPacks(r *http.Request) (any, *errors.AppError) {
+	return h.svc.List(r.Context(), listQuery(r), viewer(r))
 }
 
-func (h *Handler) ListUserPacks(c fiber.Ctx) error {
-	uid, err := strconv.Atoi(c.Params("uid"))
-	if err != nil || uid <= 0 {
-		return response.Error(c, errors.ErrInvalidParams("uid must be a positive integer"))
-	}
-	query := listQuery(c)
-	query.OwnerUID = uid
-
-	page, appErr := h.svc.List(c.Context(), query, viewer(c))
+func (h *Handler) ListUserPacks(r *http.Request) (any, *errors.AppError) {
+	uid, appErr := idParam(r, "uid")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	return response.OK(c, page)
+	query := listQuery(r)
+	query.OwnerUID = int(uid)
+	return h.svc.List(r.Context(), query, viewer(r))
 }
 
-func (h *Handler) ListMyPacks(c fiber.Ctx) error {
-	v := viewer(c)
-	query := listQuery(c)
+func (h *Handler) ListMyPacks(r *http.Request) (any, *errors.AppError) {
+	v := viewer(r)
+	query := listQuery(r)
 	query.OwnerUID = v.UID
 	query.Sort = dto.SortUpdated
 	query.Rating = dto.RatingFilterAll
-
-	page, appErr := h.svc.List(c.Context(), query, v)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, page)
+	return h.svc.List(r.Context(), query, v)
 }
 
-func (h *Handler) GetPack(c fiber.Ctx) error {
-	id, appErr := uuidParam(c, "packId")
+func (h *Handler) GetPack(r *http.Request) (any, *errors.AppError) {
+	id, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	detail, appErr := h.svc.Get(c.Context(), id, viewer(c))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, detail)
+	return h.svc.Get(r.Context(), id, viewer(r))
 }
 
-func (h *Handler) CreatePack(c fiber.Ctx) error {
-	req, appErr := parseBody[dto.CreatePackRequest](c)
+func (h *Handler) CreatePack(r *http.Request) (any, *errors.AppError) {
+	req, appErr := request.JSON[dto.CreatePackRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	pack, appErr := h.svc.CreatePack(c.Context(), viewer(c), req)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, pack)
+	return h.svc.CreatePack(r.Context(), viewer(r), req)
 }
 
-func (h *Handler) PatchPack(c fiber.Ctx) error {
-	id, appErr := uuidParam(c, "packId")
+func (h *Handler) PatchPack(r *http.Request) (any, *errors.AppError) {
+	id, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	req, appErr := parseBody[dto.PatchPackRequest](c)
+	req, appErr := request.JSON[dto.PatchPackRequest](r)
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	pack, appErr := h.svc.PatchPack(c.Context(), id, viewer(c), req)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, pack)
+	return h.svc.PatchPack(r.Context(), id, viewer(r), req)
 }
 
-func (h *Handler) DeletePack(c fiber.Ctx) error {
-	id, appErr := uuidParam(c, "packId")
+func (h *Handler) DeletePack(r *http.Request) (any, *errors.AppError) {
+	id, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	if appErr := h.svc.DeletePack(id, viewer(c)); appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, nil)
+	return nil, h.svc.DeletePack(r.Context(), id, viewer(r))
 }
 
-func (h *Handler) Publish(c fiber.Ctx) error   { return h.setPublished(c, true) }
-func (h *Handler) Unpublish(c fiber.Ctx) error { return h.setPublished(c, false) }
+func (h *Handler) Publish(r *http.Request) (any, *errors.AppError) { return h.setPublished(r, true) }
 
-func (h *Handler) setPublished(c fiber.Ctx, publish bool) error {
-	id, appErr := uuidParam(c, "packId")
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	pack, appErr := h.svc.SetPublished(c.Context(), id, viewer(c), publish)
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, pack)
+func (h *Handler) Unpublish(r *http.Request) (any, *errors.AppError) {
+	return h.setPublished(r, false)
 }
 
-func (h *Handler) DownloadPack(c fiber.Ctx) error {
-	id, appErr := uuidParam(c, "packId")
+func (h *Handler) setPublished(r *http.Request, publish bool) (any, *errors.AppError) {
+	id, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		return nil, appErr
 	}
-	pack, stickers, appErr := h.svc.PackForDownload(id, viewer(c))
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-
-	c.Set(fiber.HeaderContentType, "application/zip")
-	c.Set(fiber.HeaderContentDisposition,
-		fmt.Sprintf(`attachment; filename="pack-%s.zip"`, pack.ID))
-	h.svc.BumpDownload(pack.ID)
-
-	// The stream writer runs after this handler returns, so the request context
-	// is already cancelled by then; WriteZip carries its own deadline.
-	return c.SendStreamWriter(func(w *bufio.Writer) {
-		if err := h.svc.WriteZip(context.Background(), w, stickers); err != nil {
-			slog.Error("pack zip", "pack", pack.ID, "error", err)
-		}
-		_ = w.Flush()
-	})
+	return h.svc.SetPublished(r.Context(), id, viewer(r), publish)
 }
 
-func (h *Handler) ListTags(c fiber.Ctx) error {
-	tags, appErr := h.svc.PopularTags(maxTagsShown)
+func (h *Handler) DownloadPack(w http.ResponseWriter, r *http.Request) {
+	id, appErr := uuidParam(r, "packId")
 	if appErr != nil {
-		return response.Error(c, appErr)
+		response.Error(w, appErr)
+		return
 	}
-	return response.OK(c, tags)
+	pack, stickers, appErr := h.svc.PackForDownload(r.Context(), id, viewer(r))
+	if appErr != nil {
+		response.Error(w, appErr)
+		return
+	}
+	h.svc.BumpDownload(r.Context(), pack.ID)
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="pack-%s.zip"`, pack.ID))
+	if err := h.svc.WriteZip(r.Context(), w, stickers); err != nil {
+		slog.Error("pack zip", "pack", pack.ID, "error", err)
+	}
+}
+
+func (h *Handler) ListTags(r *http.Request) (any, *errors.AppError) {
+	return h.svc.PopularTags(r.Context(), maxTagsShown)
 }
 
 // AvatarPool serves the ecosystem-wide default-avatar manifest. Public and
 // unauthenticated on purpose: it is a list of URLs that are already public,
 // and the sites that consume it fetch it from their own servers at boot, not
 // from a browser.
-func (h *Handler) AvatarPool(c fiber.Ctx) error {
-	pool, appErr := h.svc.AvatarPool()
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, pool)
+func (h *Handler) AvatarPool(r *http.Request) (any, *errors.AppError) {
+	return h.svc.AvatarPool(r.Context())
 }
 
 // EditorPacks serves the sticker-picker payload other sites' editors render.
 // Public and unauthenticated for the same reason as AvatarPool: it lists
 // images that are already public, and the consuming sites fetch it from their
 // own servers.
-func (h *Handler) EditorPacks(c fiber.Ctx) error {
-	packs, appErr := h.svc.EditorPacks()
-	if appErr != nil {
-		return response.Error(c, appErr)
-	}
-	return response.OK(c, packs)
+func (h *Handler) EditorPacks(r *http.Request) (any, *errors.AppError) {
+	return h.svc.EditorPacks(r.Context())
 }

@@ -4,18 +4,15 @@ import (
 	"context"
 	stderrors "errors"
 	"strconv"
-	"time"
+	"uuid"
 
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/internal/platform/sticker/model"
 	"kun-galgame-sticker-api/internal/platform/sticker/repository"
+	"kun-galgame-sticker-api/internal/platform/sticker/repository/db"
 	"kun-galgame-sticker-api/pkg/errors"
 	"kun-galgame-sticker-api/pkg/perm"
 	"kun-galgame-sticker-api/pkg/userclient"
-
-	"github.com/google/uuid"
-	"gorm.io/datatypes"
-	"gorm.io/gorm"
 )
 
 func (s *Service) List(ctx context.Context, q dto.ListQuery, v Viewer) (*dto.PackListPage, *errors.AppError) {
@@ -24,19 +21,36 @@ func (s *Service) List(ctx context.Context, q dto.ListQuery, v Viewer) (*dto.Pac
 		statuses = []int16{model.PackDraft, model.PackPublished, model.PackHidden}
 	}
 
-	rows, total, err := s.packs.List(repository.ListParams{
-		OwnerUID:       q.OwnerUID,
-		Statuses:       statuses,
-		OfficialOnly:   q.OfficialOnly,
-		SFWOnly:        q.Rating == dto.RatingFilterSFW,
-		Search:         q.Search,
-		TagSlug:        q.Tag,
-		LinkedOnly:     q.LinkedOnly,
-		CatalogWork:    q.CatalogWorkID,
-		AnyCatalogWork: q.AnyCatalogWorkID,
-		Order:          orderFor(q.Sort),
-		Offset:         q.Offset,
-		Limit:          q.Limit,
+	filter := db.CountPacksParams{
+		Statuses:      statuses,
+		OwnerUID:      repository.OrNull(q.OwnerUID),
+		OfficialOnly:  q.OfficialOnly,
+		SearchPattern: repository.Contains(q.Search),
+		LinkedOnly:    q.LinkedOnly,
+		DeclaredWork:  repository.OrNull(q.CatalogWorkID),
+		AnyWork:       repository.OrNull(q.AnyCatalogWorkID),
+		TagSlug:       repository.OrNull(q.Tag),
+	}
+	if q.Rating == dto.RatingFilterSFW {
+		filter.ContentRating = new(model.RatingSFW)
+	}
+	total, err := s.repo.CountPacks(ctx, filter)
+	if err != nil {
+		return nil, errors.ErrInternal("failed to list packs")
+	}
+	rows, err := s.repo.ListPacks(ctx, db.ListPacksParams{
+		Statuses:      filter.Statuses,
+		OwnerUID:      filter.OwnerUID,
+		OfficialOnly:  filter.OfficialOnly,
+		ContentRating: filter.ContentRating,
+		SearchPattern: filter.SearchPattern,
+		LinkedOnly:    filter.LinkedOnly,
+		DeclaredWork:  filter.DeclaredWork,
+		AnyWork:       filter.AnyWork,
+		TagSlug:       filter.TagSlug,
+		Sort:          q.Sort,
+		RowOffset:     q.Offset,
+		RowLimit:      q.Limit,
 	})
 	if err != nil {
 		return nil, errors.ErrInternal("failed to list packs")
@@ -49,24 +63,10 @@ func (s *Service) List(ctx context.Context, q dto.ListQuery, v Viewer) (*dto.Pac
 	return &dto.PackListPage{Packs: packs, Total: total}, nil
 }
 
-// Every order ends with id: uuidv7 is monotonic, so it is a stable tiebreaker.
-// Without one, the seven official packs share a published_at and paging through
-// ties can repeat or skip rows.
-func orderFor(sort string) string {
-	switch sort {
-	case dto.SortHot:
-		return "download_count DESC, view_count DESC, published_at DESC NULLS LAST, id DESC"
-	case dto.SortUpdated:
-		return "updated_at DESC, id DESC"
-	default:
-		return "published_at DESC NULLS LAST, created_at DESC, id DESC"
-	}
-}
-
 // hydrate turns a page of rows into DTOs with four batch lookups, whatever the
 // page size. The previous implementation ran one count over the whole table
 // plus one cover query per pack.
-func (s *Service) hydrate(ctx context.Context, rows []model.Pack) ([]dto.Pack, *errors.AppError) {
+func (s *Service) hydrate(ctx context.Context, rows []db.Pack) ([]dto.Pack, *errors.AppError) {
 	out := make([]dto.Pack, 0, len(rows))
 	if len(rows) == 0 {
 		return out, nil
@@ -83,18 +83,18 @@ func (s *Service) hydrate(ctx context.Context, rows []model.Pack) ([]dto.Pack, *
 		}
 	}
 
-	covers, err := s.stickers.ByIDs(coverIDs)
+	covers, err := s.repo.StickersByID(ctx, coverIDs)
 	if err != nil {
 		return nil, errors.ErrInternal("failed to load covers")
 	}
-	tags, err := s.tags.ForPacks(packIDs)
+	tags, err := s.repo.TagsByPack(ctx, packIDs)
 	if err != nil {
 		return nil, errors.ErrInternal("failed to load tags")
 	}
 	authors := s.users.Users(ctx, ownerIDs)
 
 	for _, row := range rows {
-		var cover *model.Sticker
+		var cover *db.Sticker
 		if row.CoverStickerID != nil {
 			if found, ok := covers[*row.CoverStickerID]; ok {
 				cover = &found
@@ -110,16 +110,16 @@ func (s *Service) hydrate(ctx context.Context, rows []model.Pack) ([]dto.Pack, *
 }
 
 func (s *Service) Get(ctx context.Context, id uuid.UUID, v Viewer) (*dto.PackDetail, *errors.AppError) {
-	pack, appErr := s.visiblePack(id, v)
+	pack, appErr := s.visiblePack(ctx, id, v)
 	if appErr != nil {
 		return nil, appErr
 	}
 
-	rows, err := s.stickers.ListByPack(pack.ID)
-	if err != nil {
-		return nil, errors.ErrInternal("failed to load stickers")
+	rows, appErr := s.packStickers(ctx, pack.ID)
+	if appErr != nil {
+		return nil, appErr
 	}
-	packs, appErr := s.hydrate(ctx, []model.Pack{*pack})
+	packs, appErr := s.hydrate(ctx, []db.Pack{*pack})
 	if appErr != nil {
 		return nil, appErr
 	}
@@ -130,7 +130,7 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID, v Viewer) (*dto.PackDet
 	}
 
 	if pack.Status == model.PackPublished {
-		_ = s.packs.BumpView(pack.ID)
+		_ = s.repo.BumpPackView(ctx, pack.ID)
 	}
 	works, characters := distinctCatalog(stickers)
 	s.fillWorkCovers(ctx, works)
@@ -193,13 +193,29 @@ func distinctCatalog(stickers []dto.Sticker) ([]dto.CatalogWork, []dto.CatalogCh
 	return works, characters
 }
 
-func (s *Service) visiblePack(id uuid.UUID, v Viewer) (*model.Pack, *errors.AppError) {
-	pack, err := s.packs.Get(id)
+func (s *Service) packStickers(ctx context.Context, id uuid.UUID) ([]db.Sticker, *errors.AppError) {
+	byPack, err := s.repo.StickersByPack(ctx, id)
 	if err != nil {
-		if stderrors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errors.ErrInternal("failed to load stickers")
+	}
+	return byPack[id], nil
+}
+
+func (s *Service) loadPack(ctx context.Context, id uuid.UUID) (*db.Pack, *errors.AppError) {
+	pack, err := s.repo.GetPack(ctx, id)
+	if err != nil {
+		if stderrors.Is(err, repository.ErrNotFound) {
 			return nil, errors.ErrPackNotFound()
 		}
 		return nil, errors.ErrInternal("failed to load pack")
+	}
+	return &pack, nil
+}
+
+func (s *Service) visiblePack(ctx context.Context, id uuid.UUID, v Viewer) (*db.Pack, *errors.AppError) {
+	pack, appErr := s.loadPack(ctx, id)
+	if appErr != nil {
+		return nil, appErr
 	}
 	if pack.Status == model.PackPublished {
 		return pack, nil
@@ -216,7 +232,7 @@ func (s *Service) visiblePack(id uuid.UUID, v Viewer) (*model.Pack, *errors.AppE
 // reference ping, and the image service then collects the bytes on its own TTL, so
 // every one of those posts breaks retroactively. Unpublishing (status -> PackDraft)
 // takes a pack out of the picker while keeping its rows, and therefore its ping.
-func refuseOfficialDelete(pack *model.Pack) *errors.AppError {
+func refuseOfficialDelete(pack *db.Pack) *errors.AppError {
 	if !pack.IsOfficial {
 		return nil
 	}
@@ -225,13 +241,10 @@ func refuseOfficialDelete(pack *model.Pack) *errors.AppError {
 			"other sites' posts reference these images by hash")
 }
 
-func (s *Service) editablePack(id uuid.UUID, v Viewer) (*model.Pack, *errors.AppError) {
-	pack, err := s.packs.Get(id)
-	if err != nil {
-		if stderrors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errors.ErrPackNotFound()
-		}
-		return nil, errors.ErrInternal("failed to load pack")
+func (s *Service) editablePack(ctx context.Context, id uuid.UUID, v Viewer) (*db.Pack, *errors.AppError) {
+	pack, appErr := s.loadPack(ctx, id)
+	if appErr != nil {
+		return nil, appErr
 	}
 	if !v.canEdit(pack) {
 		if v.canSeeUnpublished(pack) || pack.Status == model.PackPublished {
@@ -243,7 +256,7 @@ func (s *Service) editablePack(id uuid.UUID, v Viewer) (*model.Pack, *errors.App
 }
 
 func (s *Service) CreatePack(ctx context.Context, v Viewer, req dto.CreatePackRequest) (*dto.Pack, *errors.AppError) {
-	count, err := s.packs.CountByOwner(v.UID)
+	count, err := s.repo.CountPacksByOwner(ctx, v.UID)
 	if err != nil {
 		return nil, errors.ErrInternal("failed to count packs")
 	}
@@ -252,7 +265,7 @@ func (s *Service) CreatePack(ctx context.Context, v Viewer, req dto.CreatePackRe
 	}
 
 	title := sanitizeML(req.Title)
-	if !hasText(title) {
+	if len(title) == 0 {
 		return nil, errors.ErrInvalidParams("a title in at least one language is required")
 	}
 	description := sanitizeML(req.Description)
@@ -262,9 +275,8 @@ func (s *Service) CreatePack(ctx context.Context, v Viewer, req dto.CreatePackRe
 		return nil, appErr
 	}
 
-	pack := &model.Pack{
+	pack, err := s.repo.CreatePack(ctx, db.CreatePackParams{
 		OwnerUID:          v.UID,
-		Status:            model.PackDraft,
 		ContentRating:     rating(req.ContentRating),
 		Title:             title,
 		Description:       description,
@@ -273,25 +285,25 @@ func (s *Service) CreatePack(ctx context.Context, v Viewer, req dto.CreatePackRe
 		CatalogWorkCover:  work.Cover,
 		CatalogWorkRating: work.Rating,
 		SearchText:        searchText(title, description, work.Name),
-	}
-	if err := s.packs.Create(pack); err != nil {
+	})
+	if err != nil {
 		return nil, errors.ErrInternal("failed to create pack")
 	}
-	if appErr := s.applyTags(pack.ID, req.Tags); appErr != nil {
+	if appErr := s.applyTags(ctx, pack.ID, req.Tags); appErr != nil {
 		return nil, appErr
 	}
-	return s.single(ctx, pack)
+	return s.single(ctx, pack.ID)
 }
 
 func (s *Service) PatchPack(ctx context.Context, id uuid.UUID, v Viewer, req dto.PatchPackRequest) (*dto.Pack, *errors.AppError) {
-	pack, appErr := s.editablePack(id, v)
+	pack, appErr := s.editablePack(ctx, id, v)
 	if appErr != nil {
 		return nil, appErr
 	}
 
 	if req.Title != nil {
 		title := sanitizeML(*req.Title)
-		if !hasText(title) {
+		if len(title) == 0 {
 			return nil, errors.ErrInvalidParams("a title in at least one language is required")
 		}
 		pack.Title = title
@@ -307,7 +319,7 @@ func (s *Service) PatchPack(ctx context.Context, id uuid.UUID, v Viewer, req dto
 		if !ok {
 			return nil, errors.ErrInvalidParams("cover_sticker_id is not a uuid")
 		}
-		cover, err := s.stickers.Get(coverID)
+		cover, err := s.repo.GetSticker(ctx, coverID)
 		if err != nil || cover.PackID != pack.ID {
 			return nil, errors.ErrInvalidParams("cover sticker does not belong to this pack")
 		}
@@ -323,53 +335,54 @@ func (s *Service) PatchPack(ctx context.Context, id uuid.UUID, v Viewer, req dto
 		pack.CatalogWorkCover = work.Cover
 		pack.CatalogWorkRating = work.Rating
 	}
-	pack.SearchText = s.searchTextFor(pack)
 
-	if err := s.packs.Save(pack); err != nil {
+	if err := s.repo.UpdatePackDetails(ctx, db.UpdatePackDetailsParams{
+		ID:                pack.ID,
+		ContentRating:     pack.ContentRating,
+		Title:             pack.Title,
+		Description:       pack.Description,
+		CoverStickerID:    pack.CoverStickerID,
+		SearchText:        s.searchTextFor(ctx, pack),
+		CatalogWorkID:     pack.CatalogWorkID,
+		CatalogWorkName:   pack.CatalogWorkName,
+		CatalogWorkCover:  pack.CatalogWorkCover,
+		CatalogWorkRating: pack.CatalogWorkRating,
+	}); err != nil {
 		return nil, errors.ErrInternal("failed to save pack")
 	}
 	if req.Tags != nil {
-		if appErr := s.applyTags(pack.ID, *req.Tags); appErr != nil {
+		if appErr := s.applyTags(ctx, pack.ID, *req.Tags); appErr != nil {
 			return nil, appErr
 		}
 	}
-	return s.single(ctx, pack)
+	return s.single(ctx, pack.ID)
 }
 
 func (s *Service) SetPublished(ctx context.Context, id uuid.UUID, v Viewer, publish bool) (*dto.Pack, *errors.AppError) {
-	pack, appErr := s.editablePack(id, v)
+	pack, appErr := s.editablePack(ctx, id, v)
 	if appErr != nil {
 		return nil, appErr
 	}
 
+	setStatus := s.repo.HidePack
 	if publish {
 		if pack.StickerCount < 1 {
 			return nil, errors.ErrPackNeedsSticker()
 		}
-		pack.Status = model.PackPublished
-		if pack.PublishedAt == nil {
-			now := time.Now()
-			pack.PublishedAt = &now
-		}
-	} else {
-		pack.Status = model.PackHidden
+		setStatus = s.repo.PublishPack
 	}
-
-	if err := s.packs.Save(pack); err != nil {
+	if err := setStatus(ctx, pack.ID); err != nil {
 		return nil, errors.ErrInternal("failed to save pack")
 	}
 	// pack_count only counts published packs, so the tag cloud moves with this.
-	_ = s.tags.RecountForPack(pack.ID)
-	return s.single(ctx, pack)
+	_ = s.repo.RecountPackTags(ctx, pack.ID)
+	return s.single(ctx, pack.ID)
 }
 
-func (s *Service) DeletePack(id uuid.UUID, v Viewer) *errors.AppError {
-	pack, err := s.packs.Get(id)
-	if err != nil {
-		if stderrors.Is(err, gorm.ErrRecordNotFound) {
-			return errors.ErrPackNotFound()
-		}
-		return errors.ErrInternal("failed to load pack")
+func (s *Service) DeletePack(ctx context.Context, id uuid.UUID, v Viewer) *errors.AppError {
+	pack, appErr := s.loadPack(ctx, id)
+	if appErr != nil {
+		return appErr
 	}
 	if !(pack.OwnerUID == v.UID || perm.Can(v.Roles, perm.PackDeleteAny)) {
 		return errors.ErrNotOwner()
@@ -378,50 +391,43 @@ func (s *Service) DeletePack(id uuid.UUID, v Viewer) *errors.AppError {
 		return appErr
 	}
 
-	var tagIDs []uuid.UUID
-	if err := s.packs.DB().Table("pack_tag").Where("pack_id = ?", id).
-		Pluck("tag_id", &tagIDs).Error; err != nil {
-		return errors.ErrInternal("failed to load tags")
-	}
-	// Stickers and pack_tag rows go with the pack (ON DELETE CASCADE). The
-	// image bytes are deliberately left alone: the image service deduplicates
+	// The image bytes are deliberately left alone: the image service deduplicates
 	// across every site in the ecosystem, so a hash this pack used may still
 	// back someone else's image. Dropping it from the daily reference ping is
 	// what releases it, on the image service's own TTL.
-	if err := s.packs.Delete(id); err != nil {
+	if err := s.repo.RemovePack(ctx, id); err != nil {
 		return errors.ErrInternal("failed to delete pack")
 	}
-	_ = s.tags.Recount(tagIDs)
 	return nil
 }
 
-func (s *Service) PopularTags(limit int) ([]dto.Tag, *errors.AppError) {
-	rows, err := s.tags.Popular(0, limit)
+func (s *Service) PopularTags(ctx context.Context, limit int) ([]dto.Tag, *errors.AppError) {
+	rows, err := s.repo.ListPopularTags(ctx, db.ListPopularTagsParams{RowLimit: limit})
 	if err != nil {
 		return nil, errors.ErrInternal("failed to load tags")
 	}
 	return tagDTOs(rows), nil
 }
 
-func (s *Service) applyTags(packID uuid.UUID, labels []string) *errors.AppError {
+func (s *Service) applyTags(ctx context.Context, packID uuid.UUID, labels []string) *errors.AppError {
 	if labels == nil {
 		return nil
 	}
 	if len(labels) > MaxTagsPerPack {
 		return errors.ErrTagLimit(MaxTagsPerPack)
 	}
-	if err := s.tags.SetPackTags(packID, labels); err != nil {
+	if err := s.repo.SetPackTags(ctx, packID, labels); err != nil {
 		return errors.ErrInternal("failed to save tags")
 	}
 	return nil
 }
 
-func (s *Service) single(ctx context.Context, pack *model.Pack) (*dto.Pack, *errors.AppError) {
-	fresh, err := s.packs.Get(pack.ID)
+func (s *Service) single(ctx context.Context, id uuid.UUID) (*dto.Pack, *errors.AppError) {
+	fresh, err := s.repo.GetPack(ctx, id)
 	if err != nil {
 		return nil, errors.ErrInternal("failed to reload pack")
 	}
-	packs, appErr := s.hydrate(ctx, []model.Pack{*fresh})
+	packs, appErr := s.hydrate(ctx, []db.Pack{fresh})
 	if appErr != nil {
 		return nil, appErr
 	}
@@ -431,23 +437,24 @@ func (s *Service) single(ctx context.Context, pack *model.Pack) (*dto.Pack, *err
 // searchTextFor rebuilds a pack's search column from the pack itself plus the
 // games its stickers point at. A mixed pack is findable by every game inside
 // it, not only by the one it declared.
-func (s *Service) searchTextFor(pack *model.Pack) string {
-	fields := []datatypes.JSON{pack.Title, pack.Description, pack.CatalogWorkName}
-	if names, err := s.stickers.DistinctWorkNames(pack.ID); err == nil {
+func (s *Service) searchTextFor(ctx context.Context, pack *db.Pack) string {
+	fields := []dto.MultilingualText{pack.Title, pack.Description, pack.CatalogWorkName}
+	if names, err := s.repo.ListPackWorkNames(ctx, pack.ID); err == nil {
 		fields = append(fields, names...)
 	}
 	return searchText(fields...)
 }
 
-// SyncPackSearchText is called after a sticker's game link changes: the pack's
+// syncPackSearchText is called after a sticker's game link changes: the pack's
 // search column includes its stickers' games, so it goes stale otherwise.
-func (s *Service) syncPackSearchText(packID uuid.UUID) {
-	pack, err := s.packs.Get(packID)
+func (s *Service) syncPackSearchText(ctx context.Context, packID uuid.UUID) {
+	pack, err := s.repo.GetPack(ctx, packID)
 	if err != nil {
 		return
 	}
-	pack.SearchText = s.searchTextFor(pack)
-	_ = s.packs.Save(pack)
+	_ = s.repo.SetPackSearchText(ctx, db.SetPackSearchTextParams{
+		ID: packID, SearchText: s.searchTextFor(ctx, &pack),
+	})
 }
 
 func rating(in *int16) int16 {

@@ -2,6 +2,7 @@ package dto
 
 import (
 	"encoding/base64"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -78,7 +79,7 @@ func ParseFaceCursor(raw string) (offset int, ok bool) {
 		return 0, false
 	}
 	n, err := strconv.Atoi(string(decoded))
-	if err != nil || n < 0 {
+	if err != nil || n < 0 || n > math.MaxInt32 {
 		return 0, false
 	}
 	return n, true

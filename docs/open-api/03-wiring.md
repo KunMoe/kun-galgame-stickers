@@ -58,7 +58,7 @@ GET /v2/sticker/tags                               ?limit&cursor&include_total
 
 - **契约**：[sticker-openapi.yaml](./sticker-openapi.yaml)，OpenAPI 3.1，`redocly lint` 通过（08 §17.3 允许手写）。这就是 infra 清单第 3 项要的东西。
 - **响应**：裸 JSON，信封与 catalog `/v2` 逐字段一致：`{object: "list", items, next_cursor?, total?}`；错误是 RFC 9457 `application/problem+json`，type 落在 infra 的 `problems/platform/` 域，错误码逐字取自 infra 的封闭注册表，第三方一套解码器通吃两个面。细节见 §9（2026-09-18 收敛）。
-- **本站自己的 `/api/v1` 不受影响**，仍是 `{code,message,data}` 信封 + cookie 会话，两套错误语言井水不犯河水（`errorHandler` 按路径分流）。
+- **本站自己的 `/api/v1` 不受影响**，仍是 `{code,message,data}` 信封 + cookie 会话，两套错误语言井水不犯河水（`internal/app` 里 `refuseSite` / `refuseFace` 各管一套）。
 - **缓存**：逐字沿用 catalog `/v2` 公开档的 `public, max-age=300, s-maxage=1800, stale-while-revalidate=3600` + ETag/304。
 - **鉴权**：本服务一行都没写。B 档的全部意义就在这里。三个 `X-NextMoe-*` 头本站不读——这个面对谁都是同一个答案。
 - **限流**：本地不挂。这个服务能看见的唯一 client address 是 Traefik 的，按 IP 限流等于把所有应用塞进一个额度。真正的 per-key 额度在网关。

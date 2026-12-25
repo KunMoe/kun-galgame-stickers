@@ -7,6 +7,7 @@ import (
 	"kun-galgame-sticker-api/internal/platform/sticker/dto"
 	"kun-galgame-sticker-api/internal/platform/sticker/model"
 	"kun-galgame-sticker-api/internal/platform/sticker/repository"
+	"kun-galgame-sticker-api/internal/platform/sticker/repository/db"
 	"kun-galgame-sticker-api/pkg/errors"
 )
 
@@ -19,7 +20,7 @@ const searchLimit = 6
 // catalog, because every hit has to lead to a page that exists here. A catalog
 // character with no stickers on this site would be a dead end dressed up as a
 // result.
-func (s *Service) QuickSearch(ctx context.Context, query string, viewer Viewer) (*dto.SearchResults, *errors.AppError) {
+func (s *Service) QuickSearch(ctx context.Context, query string) (*dto.SearchResults, *errors.AppError) {
 	query = strings.TrimSpace(query)
 	out := &dto.SearchResults{
 		Packs:      []dto.Pack{},
@@ -29,11 +30,12 @@ func (s *Service) QuickSearch(ctx context.Context, query string, viewer Viewer) 
 		return out, nil
 	}
 
-	rows, _, err := s.packs.List(repository.ListParams{
-		Statuses: []int16{model.PackPublished},
-		Search:   query,
-		Order:    orderFor(dto.SortHot),
-		Limit:    searchLimit,
+	pattern := repository.Contains(query)
+	rows, err := s.repo.ListPacks(ctx, db.ListPacksParams{
+		Statuses:      []int16{model.PackPublished},
+		SearchPattern: pattern,
+		Sort:          dto.SortHot,
+		RowLimit:      searchLimit,
 	})
 	if err != nil {
 		return nil, errors.ErrInternal("failed to search packs")
@@ -44,17 +46,19 @@ func (s *Service) QuickSearch(ctx context.Context, query string, viewer Viewer) 
 	}
 	out.Packs = packs
 
-	hits, err := s.stickers.SearchCharacters(query, searchLimit)
+	hits, err := s.repo.ListCharacters(ctx, db.ListCharactersParams{
+		SearchPattern: pattern, RowLimit: searchLimit,
+	})
 	if err != nil {
 		return nil, errors.ErrInternal("failed to search characters")
 	}
 	for _, hit := range hits {
 		out.Characters = append(out.Characters, dto.CatalogCharacter{
-			ID:           hit.CatalogCharacterID,
-			Name:         decodeML(hit.CatalogCharacterName),
-			ImageURL:     hit.CatalogCharacterImage,
-			WorkName:     decodeML(hit.CatalogWorkName),
-			StickerCount: hit.StickerCount,
+			ID:           hit.CharacterID,
+			Name:         hit.CharacterName.NonEmpty(),
+			ImageURL:     hit.CharacterImage,
+			WorkName:     hit.WorkName.NonEmpty(),
+			StickerCount: int(hit.StickerCount),
 		})
 	}
 	return out, nil
