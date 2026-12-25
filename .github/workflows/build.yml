@@ -56,9 +56,20 @@ jobs:
       - name: Trigger Dokploy redeploy
         env:
           WEBHOOK: ${{ secrets.DOKPLOY_WEBHOOK_STICKER }}
+          TITLE: ${{ github.event.head_commit.message || github.sha }}
         run: |
           if [ -z "$WEBHOOK" ]; then
             echo "DOKPLOY_WEBHOOK_STICKER not set — images pushed to GHCR, skipping redeploy trigger."
             exit 0
           fi
-          curl -fsS -X POST "$WEBHOOK"
+          # Dokploy matches a compose webhook against a GitHub push event. A
+          # bodyless POST gets 301 "Branch Not Match", which `curl -f` counts
+          # as success while nothing is deployed, so send the push event and
+          # require a 200. A 400 means the compose's Auto Deploy is off.
+          body=$(jq -n --arg ref "$GITHUB_REF" --arg sha "$GITHUB_SHA" --arg title "$TITLE" \
+            '{ref: $ref, head_commit: {id: $sha, message: $title}}')
+          code=$(curl -sS -o response.json -w '%{http_code}' -X POST "$WEBHOOK" \
+            -H 'content-type: application/json' -H 'x-github-event: push' \
+            --data-raw "$body")
+          echo "HTTP $code"; cat response.json; echo
+          [ "$code" = "200" ]

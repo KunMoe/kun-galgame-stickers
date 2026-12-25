@@ -66,7 +66,7 @@ push 到 svelte-kit ─► GitHub Actions 构建三镜像 ─► 推 ghcr.io/kun
 - prod compose 里 `pull_policy: always`（强制每次部署重新拉 `:latest`，否则会跑本地旧缓存）。
 - 运行时配置不烤进镜像（见 §3），所以**一个镜像通用于任何环境**。
 
-> ⚠️ **务必关掉 Dokploy 这个 app 的 Auto Deploy**，并在仓库配 `DOKPLOY_WEBHOOK_STICKER` secret。否则 push 一到 Dokploy 就部署（不等 CI 构建完），`pull :latest` 拉到的是**上一次**的镜像。正确触发是 workflow 的 `deploy` job（`needs: build`，构建完才 `curl` webhook）。详见 infra 的 [`13-registry-ci.md`](../../../nextmoe-infra/docs/deploy/13-registry-ci.md) §13.4。
+> ⚠️ Dokploy 这个 compose 要设成 **Auto Deploy = ON、Trigger Type = Tag**，并在仓库配 `DOKPLOY_WEBHOOK_STICKER` secret。ON 才会接受 CI 的 webhook（关着回 400）；Tag 让 GitHub App 的 push 事件不抢在构建完成前部署，否则 `pull :latest` 拉到的是**上一次**的镜像。真正的触发是 workflow 的 `deploy` job（`needs: build`，构建完才以 push 事件的格式请求 webhook，非 200 即失败）。没配 secret 时 CI 只推镜像、跳过部署，要去面板手动点 Deploy。与 infra 一致，见 [`13-registry-ci.md`](../../../nextmoe-infra/docs/deploy/13-registry-ci.md)。
 
 ### 镜像体积
 
@@ -145,7 +145,7 @@ client 已注册（`c5cd7b074804ba134934eb6c175a8f4d`），`redirect_uris` 已�
 2. **填 Environment**：`POSTGRES_PASSWORD`、`KUN_OAUTH_CLIENT_SECRET`。
 3. **接好 CI 触发**（两步缺一不可）：
    - 复制本 app 的 Dokploy **部署 Webhook URL** → 填进仓库 Actions secret **`DOKPLOY_WEBHOOK_STICKER`**。
-   - **关掉本 app 的 Auto Deploy**（消除 push 早触发的赛跑，见 §2 警告）。
+   - 本 compose 设 **Auto Deploy = ON、Trigger Type = Tag**（见 §2 警告）。
    - GHCR：本镜像随仓库公开即可免凭证拉；私有则在 Dokploy Settings → Registry 配 `read:packages` 的 PAT。
 4. **配域名**（两条，顺序 / 优先级很重要）：
    - `sticker.kungal.com` 路径 `/` → 服务 `web` 端口 `3000`
