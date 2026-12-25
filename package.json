@@ -1,7 +1,7 @@
 {
   "name": "kun-galgame-stickers",
   "private": true,
-  "packageManager": "pnpm@11.17.0",
+  "packageManager": "pnpm@11.29.1",
   "scripts": {
     "dev": "node scripts/dev-preflight.mjs && pnpm -F \"./apps/**\" --parallel --stream run dev",
     "dev:web": "node scripts/dev-preflight.mjs web && pnpm -F web run dev",
@@ -17,8 +17,8 @@
     "migrate": "pnpm -F @apps/api run migrate"
   },
   "devDependencies": {
-    "@types/node": "^24.10.1",
-    "prettier": "^3.9.6",
-    "typescript": "^5.9.3"
+    "@types/node": "^24.13.3",
+    "prettier": "^3.10.3",
+    "typescript": "^6.0.3"
   }
 }

@@ -11,24 +11,24 @@
     "typecheck": "nuxt prepare && vue-tsc -b --force"
   },
   "dependencies": {
-    "@iconify-json/lucide": "^1.2.81",
-    "@kungal/ui-core": "2.44.0",
-    "@kungal/ui-nuxt": "2.44.0",
-    "@kungal/ui-tokens": "2.44.0",
-    "@kungal/ui-vue": "2.44.0",
-    "vue": "^3.5.22"
+    "@iconify-json/lucide": "^1.2.169",
+    "@kungal/ui-core": "2.66.2",
+    "@kungal/ui-nuxt": "2.66.2",
+    "@kungal/ui-tokens": "2.66.2",
+    "@kungal/ui-vue": "2.66.2",
+    "vue": "^3.5.48"
   },
   "devDependencies": {
-    "@nuxt/eslint": "^1.12.1",
-    "@nuxtjs/color-mode": "^4.0.0",
-    "@nuxtjs/i18n": "^10.1.0",
-    "@nuxtjs/sitemap": "^7.6.0",
-    "@tailwindcss/vite": "^4.1.12",
-    "@types/node": "^24.10.1",
-    "eslint": "^9.39.2",
-    "nuxt": "^4.1.2",
-    "tailwindcss": "^4.1.12",
-    "typescript": "^5.9.3",
-    "vue-tsc": "^3.1.0"
+    "@nuxt/eslint": "^1.17.0",
+    "@nuxtjs/color-mode": "^4.2.0",
+    "@nuxtjs/i18n": "^10.8.0",
+    "@nuxtjs/sitemap": "^9.4.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.13.3",
+    "eslint": "^10.17.0",
+    "nuxt": "^4.7.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^6.0.3",
+    "vue-tsc": "^3.4.4"
   }
 }
