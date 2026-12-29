@@ -20,7 +20,8 @@
 #   KUN_OAUTH_CLIENT_SECRET    — the 鲲 Galgame 表情包 confidential client secret
 #   KUN_CATALOG_API_KEY        — application key (nmk_live_…) scoped catalog:read,
 #                                minted in the NextMoe developer portal
-#   NUXT_OG_SITE_KEY           — nextmoe-og per-site signing key. Optional: with
+#   NUXT_OG_SITE_KEY           — share-card key (ogk_…) for nextmoe-og, made in the
+#                                NextMoe admin console. Optional: with
 #                                it unset, share images fall back to the artwork
 #                                each page already has.
 # A Dokploy variable only reaches a container if this file names it, which is

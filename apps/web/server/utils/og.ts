@@ -31,7 +31,9 @@ export const buildOgUrl = (
   )
   const d = Buffer.from(JSON.stringify(clean), 'utf8').toString('base64url')
   const sig = createHmac('sha256', ogSiteKey).update(`${template}\n${d}`).digest('base64url')
-  return `${ogBaseUrl.replace(/\/$/, '')}/v1/og/${template}?d=${d}&sig=${sig}`
+  // Only an `ogk_<id>.<secret>` key has a public half; splitting an older key would publish it.
+  const keyId = ogSiteKey.startsWith('ogk_') ? `&k=${ogSiteKey.split('.')[0]}` : ''
+  return `${ogBaseUrl.replace(/\/$/, '')}/v1/og/${template}?d=${d}${keyId}&sig=${sig}`
 }
 
 /** Upstream caps every string field; going over is a 400, not a trim. */
