@@ -318,3 +318,27 @@ func TestSlugify(t *testing.T) {
 		}
 	}
 }
+
+// Consumers pick with hash(name) % length, so another length gives every
+// account without an avatar a different picture.
+func TestAvatarPoolHas64Slots(t *testing.T) {
+	repo := testRepo(t)
+	pool, err := repo.ListAvatarPoolHashes(t.Context())
+	if err != nil {
+		t.Fatalf("list pool: %v", err)
+	}
+	if len(pool) != 64 {
+		t.Fatalf("pool has %d slots, want 64", len(pool))
+	}
+
+	// The image service deletes a picture nobody has pinged for a year.
+	pinged, err := repo.ListImageHashes(t.Context())
+	if err != nil {
+		t.Fatalf("list image hashes: %v", err)
+	}
+	for _, hash := range pool {
+		if !slices.Contains(pinged, hash) {
+			t.Errorf("pool picture %s is not pinged", hash)
+		}
+	}
+}
