@@ -76,20 +76,9 @@ UPDATE sticker SET position = array_position(@ids::uuid[], id)
 WHERE pack_id = @pack_id;
 
 -- name: ListImageHashes :many
-SELECT DISTINCT image_hash FROM sticker WHERE image_hash <> '';
-
--- ListAvatarPoolHashes returns the curated avatar fallback pool in slot order.
---
--- The join is the safety property, not an optimization: only stickers in a
--- PUBLISHED, OFFICIAL pack may be the default avatar of an account that has
--- none. Hiding a pack drops its stickers out of the pool on the next read, and
--- nothing an arbitrary uploader can do puts an image in front of 119k people
--- who never chose it.
+SELECT image_hash FROM sticker WHERE image_hash <> ''
+UNION
+SELECT image_hash FROM avatar_pool;
 
 -- name: ListAvatarPoolHashes :many
-SELECT sticker.image_hash FROM sticker
-JOIN pack ON pack.id = sticker.pack_id
-WHERE sticker.avatar_pool_slot IS NOT NULL
-  AND sticker.image_hash <> ''
-  AND pack.status = 1 AND pack.is_official
-ORDER BY sticker.avatar_pool_slot;
+SELECT image_hash FROM avatar_pool ORDER BY slot;

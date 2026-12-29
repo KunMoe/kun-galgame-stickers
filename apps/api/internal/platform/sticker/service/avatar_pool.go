@@ -23,8 +23,8 @@ const avatarVariant = "128"
 
 // AvatarPool is the ecosystem-wide default-avatar manifest.
 //
-// It exists because 94.3% of NextMoe accounts have no avatar image, so a
-// sticker is what renders in their place -- tens of millions of image requests
+// It exists because 94.3% of NextMoe accounts have no avatar image, so one of
+// these is what renders in their place -- tens of millions of image requests
 // a day. Every consuming site used to compute those URLs itself from a
 // hardcoded path on this host, which is why they all broke at once when the
 // static files went away.
