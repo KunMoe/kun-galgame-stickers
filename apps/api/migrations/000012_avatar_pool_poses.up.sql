@@ -1,0 +1,76 @@
+-- The 21 drawings of 000010 could not be told apart at 40px: the same head at the
+-- same angle, and mostly the same pale blue hair. These 32 differ in pose, angle
+-- and size, and have no background.
+--
+-- Slots are replaced in place. Their number stays 64, because consumers pick
+-- with hash(name) % length. The pictures were uploaded before this was written.
+
+UPDATE avatar_pool AS p
+SET image_hash = v.image_hash
+FROM (VALUES
+    (0, 'f886f9995dc6943d6b719a9f58374248ca8920da3968c4b758ab8c38b073b95f'),  -- 41-pixel
+    (1, '16b3ca787888e88a33551b01bfa7bc2956328080253392ce341742a3cedfe931'),  -- 50-jump
+    (2, '459fefd3e37493b247a224a43112ce3d002d79ed597d88d059f6d3966f444770'),  -- 51-moon
+    (3, 'c65e98103613f27df9ed9570a3a441012f91da13bafba1456a90dd263fc31be1'),  -- 52-curl
+    (4, '92cb1e5144f1f4abe185a021b5282b2a0a1aac6a8594f75d88d8f70f5eb2ccec'),  -- 53-run
+    (5, '7850e9a52261c15afe7a79c8477cd935e3dc1a609ad2a768234f94f353c662c7'),  -- 54-corner
+    (6, '8a61877796e1b9a61ed25f753e696d83626f1e475055ef39f010966b81f77c62'),  -- 55-dive
+    (7, '49b98b9afc750b4fef4d3f86fadba597a585598941f7ff82d7cfe10ef93a173d'),  -- 56-back
+    (8, '3d48edc188d29cd70b0bb77e94135828982f13c2306abdff8ccf15168eea36d0'),  -- 57b-point
+    (9, '0d7bc5a6562f74465473a7ddd48d64f985ba0bd50bd08c0ab04d5826a15a5b41'),  -- 58-laugh
+    (10, '9619666260a0c167d69a4109614cb3e0fd101590abcba10e89845fa939e7530f'),  -- 59b-fountain
+    (11, 'd170d3ed7c070d845d2623cb619fa99d987c774a38ed4ad3f9bb73f9e06699fd'),  -- 60-whale-ride
+    (12, '40137706017e1f0e4a4b761f84fd49bfb2951bb3653ab50f25c5f108358f9198'),  -- 61-dance
+    (13, '9937e6ef41de5aa60db09ae9da8220bb2c636ada0998c57605e9907ced990942'),  -- 62-tummy
+    (14, 'cf631b57e2050a562b5fd5a12f1d9e06d4614b5cf8a2a2248e057696fa62794b'),  -- 63-crane
+    (15, '57ae4326f85e518c0803ea9d31428593e6762603821040b278d48076a9041769'),  -- 64-profile
+    (16, 'e85594b7d4fb76b256cf88d0164746bbe726753fa2ed2f303070cb047c270891'),  -- 65-above
+    (17, '6a99e99bacb5e0b25162463a0f7de409157bc1458ce08f94ab755ab018e78dd0'),  -- 66-balloon
+    (18, '974b8e62a295487559f36348fe2925518a48b9c768ca8202a4bad2ab9300d9fe'),  -- 68-heart
+    (19, 'f2f89c1713083381ad1ff3908862bbca7ef991edaf03b03ee5c35d5074c466be'),  -- 69-whale-bed
+    (20, '10fa41e3402bb43b677b36316690085ae8e44099255f9b483b15abcde1f10273'),  -- 70-peek
+    (21, 'f05f5f2cde79232368191c8e82a1df0aad0ed6b7dcfe7b22599a06f8ebaf3e64'),  -- 71-pout
+    (22, 'a2f8eb7ba1412a2d3640c8cd9dc79f2b231cb9ef6eb5f4755801411ae737c9d9'),  -- 72-power
+    (23, '742d29a942f3de4a5653f02208bc005a0b2341eee51055895f21c12f3ebf4a12'),  -- 73-swing
+    (24, 'c9f9b9ebb5a4e6440b5a9d79a1097212db5ad50eb45f28fbbd7e090d21064864'),  -- 74-plane
+    (25, 'afc9cd58d558e35d23e655631482bafc6cd79bf689a3af0f1b68ab04ea04aac9'),  -- 75b-umbrella
+    (26, '0d2ebb1d1a901e1a61e7918cd507ec6c3abcb4d28f0b62742f305923dff44b2d'),  -- 76-shh
+    (27, 'ed2e29406f96afdf7e797764839af20f7c8c2f987e0400cce6da23877905ed3a'),  -- 77-lolly
+    (28, '03912725b4b74e1175ee73c27ce3513d06bd6a0fde20827cc279f5e93a0c9232'),  -- 79-bubble
+    (29, 'e9e0508bc73fafbebf26f45c396041ac21d9e452d91d5e952658df38b2ebf544'),  -- 81-pixel-face
+    (30, '23a7bf6ade813b8c3ed267c0cea2fdd390e766d3df8f0ea121ab4d0eb3faf88a'),  -- 82-pixel-run
+    (31, 'bff03d5a662b7adc78c399088605837f3c730a08ea3a8ef211628563da9979d3'),  -- 83-pixel-whale
+    (32, 'f886f9995dc6943d6b719a9f58374248ca8920da3968c4b758ab8c38b073b95f'),  -- 41-pixel
+    (33, '16b3ca787888e88a33551b01bfa7bc2956328080253392ce341742a3cedfe931'),  -- 50-jump
+    (34, '459fefd3e37493b247a224a43112ce3d002d79ed597d88d059f6d3966f444770'),  -- 51-moon
+    (35, 'c65e98103613f27df9ed9570a3a441012f91da13bafba1456a90dd263fc31be1'),  -- 52-curl
+    (36, '92cb1e5144f1f4abe185a021b5282b2a0a1aac6a8594f75d88d8f70f5eb2ccec'),  -- 53-run
+    (37, '7850e9a52261c15afe7a79c8477cd935e3dc1a609ad2a768234f94f353c662c7'),  -- 54-corner
+    (38, '8a61877796e1b9a61ed25f753e696d83626f1e475055ef39f010966b81f77c62'),  -- 55-dive
+    (39, '49b98b9afc750b4fef4d3f86fadba597a585598941f7ff82d7cfe10ef93a173d'),  -- 56-back
+    (40, '3d48edc188d29cd70b0bb77e94135828982f13c2306abdff8ccf15168eea36d0'),  -- 57b-point
+    (41, '0d7bc5a6562f74465473a7ddd48d64f985ba0bd50bd08c0ab04d5826a15a5b41'),  -- 58-laugh
+    (42, '9619666260a0c167d69a4109614cb3e0fd101590abcba10e89845fa939e7530f'),  -- 59b-fountain
+    (43, 'd170d3ed7c070d845d2623cb619fa99d987c774a38ed4ad3f9bb73f9e06699fd'),  -- 60-whale-ride
+    (44, '40137706017e1f0e4a4b761f84fd49bfb2951bb3653ab50f25c5f108358f9198'),  -- 61-dance
+    (45, '9937e6ef41de5aa60db09ae9da8220bb2c636ada0998c57605e9907ced990942'),  -- 62-tummy
+    (46, 'cf631b57e2050a562b5fd5a12f1d9e06d4614b5cf8a2a2248e057696fa62794b'),  -- 63-crane
+    (47, '57ae4326f85e518c0803ea9d31428593e6762603821040b278d48076a9041769'),  -- 64-profile
+    (48, 'e85594b7d4fb76b256cf88d0164746bbe726753fa2ed2f303070cb047c270891'),  -- 65-above
+    (49, '6a99e99bacb5e0b25162463a0f7de409157bc1458ce08f94ab755ab018e78dd0'),  -- 66-balloon
+    (50, '974b8e62a295487559f36348fe2925518a48b9c768ca8202a4bad2ab9300d9fe'),  -- 68-heart
+    (51, 'f2f89c1713083381ad1ff3908862bbca7ef991edaf03b03ee5c35d5074c466be'),  -- 69-whale-bed
+    (52, '10fa41e3402bb43b677b36316690085ae8e44099255f9b483b15abcde1f10273'),  -- 70-peek
+    (53, 'f05f5f2cde79232368191c8e82a1df0aad0ed6b7dcfe7b22599a06f8ebaf3e64'),  -- 71-pout
+    (54, 'a2f8eb7ba1412a2d3640c8cd9dc79f2b231cb9ef6eb5f4755801411ae737c9d9'),  -- 72-power
+    (55, '742d29a942f3de4a5653f02208bc005a0b2341eee51055895f21c12f3ebf4a12'),  -- 73-swing
+    (56, 'c9f9b9ebb5a4e6440b5a9d79a1097212db5ad50eb45f28fbbd7e090d21064864'),  -- 74-plane
+    (57, 'afc9cd58d558e35d23e655631482bafc6cd79bf689a3af0f1b68ab04ea04aac9'),  -- 75b-umbrella
+    (58, '0d2ebb1d1a901e1a61e7918cd507ec6c3abcb4d28f0b62742f305923dff44b2d'),  -- 76-shh
+    (59, 'ed2e29406f96afdf7e797764839af20f7c8c2f987e0400cce6da23877905ed3a'),  -- 77-lolly
+    (60, '03912725b4b74e1175ee73c27ce3513d06bd6a0fde20827cc279f5e93a0c9232'),  -- 79-bubble
+    (61, 'e9e0508bc73fafbebf26f45c396041ac21d9e452d91d5e952658df38b2ebf544'),  -- 81-pixel-face
+    (62, '23a7bf6ade813b8c3ed267c0cea2fdd390e766d3df8f0ea121ab4d0eb3faf88a'),  -- 82-pixel-run
+    (63, 'bff03d5a662b7adc78c399088605837f3c730a08ea3a8ef211628563da9979d3')  -- 83-pixel-whale
+) AS v(slot, image_hash)
+WHERE p.slot = v.slot;
