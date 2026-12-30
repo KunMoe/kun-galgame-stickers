@@ -52,7 +52,7 @@ INSERT INTO sticker (
   catalog_work_id, catalog_work_name, catalog_work_rating,
   catalog_character_id, catalog_character_name, catalog_character_image
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-RETURNING id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating, avatar_pool_slot
+RETURNING id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating
 `
 
 type CreateStickerParams struct {
@@ -111,7 +111,6 @@ func (q *Queries) CreateSticker(ctx context.Context, arg CreateStickerParams) (S
 		&i.CatalogCharacterName,
 		&i.CatalogCharacterImage,
 		&i.CatalogWorkRating,
-		&i.AvatarPoolSlot,
 	)
 	return i, err
 }
@@ -151,7 +150,7 @@ func (q *Queries) GetPackOccupancy(ctx context.Context, packID uuid.UUID) (GetPa
 }
 
 const getSticker = `-- name: GetSticker :one
-SELECT id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating, avatar_pool_slot FROM sticker WHERE id = $1
+SELECT id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating FROM sticker WHERE id = $1
 `
 
 func (q *Queries) GetSticker(ctx context.Context, id uuid.UUID) (Sticker, error) {
@@ -176,7 +175,6 @@ func (q *Queries) GetSticker(ctx context.Context, id uuid.UUID) (Sticker, error)
 		&i.CatalogCharacterName,
 		&i.CatalogCharacterImage,
 		&i.CatalogWorkRating,
-		&i.AvatarPoolSlot,
 	)
 	return i, err
 }
@@ -285,7 +283,7 @@ func (q *Queries) ListPackWorkNames(ctx context.Context, packID uuid.UUID) ([]mo
 
 const listStickersByCharacter = `-- name: ListStickersByCharacter :many
 
-SELECT id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating, avatar_pool_slot FROM sticker
+SELECT id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating FROM sticker
 WHERE catalog_character_id = $1::bigint
 ORDER BY created_at DESC, id DESC
 LIMIT $2::integer
@@ -326,7 +324,6 @@ func (q *Queries) ListStickersByCharacter(ctx context.Context, arg ListStickersB
 			&i.CatalogCharacterName,
 			&i.CatalogCharacterImage,
 			&i.CatalogWorkRating,
-			&i.AvatarPoolSlot,
 		); err != nil {
 			return nil, err
 		}
@@ -339,7 +336,7 @@ func (q *Queries) ListStickersByCharacter(ctx context.Context, arg ListStickersB
 }
 
 const listStickersByIDs = `-- name: ListStickersByIDs :many
-SELECT id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating, avatar_pool_slot FROM sticker WHERE id = ANY($1::uuid[])
+SELECT id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating FROM sticker WHERE id = ANY($1::uuid[])
 `
 
 func (q *Queries) ListStickersByIDs(ctx context.Context, ids []uuid.UUID) ([]Sticker, error) {
@@ -370,7 +367,6 @@ func (q *Queries) ListStickersByIDs(ctx context.Context, ids []uuid.UUID) ([]Sti
 			&i.CatalogCharacterName,
 			&i.CatalogCharacterImage,
 			&i.CatalogWorkRating,
-			&i.AvatarPoolSlot,
 		); err != nil {
 			return nil, err
 		}
@@ -383,7 +379,7 @@ func (q *Queries) ListStickersByIDs(ctx context.Context, ids []uuid.UUID) ([]Sti
 }
 
 const listStickersByPacks = `-- name: ListStickersByPacks :many
-SELECT id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating, avatar_pool_slot FROM sticker
+SELECT id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating FROM sticker
 WHERE pack_id = ANY($1::uuid[])
 ORDER BY pack_id, position
 `
@@ -416,7 +412,6 @@ func (q *Queries) ListStickersByPacks(ctx context.Context, packIds []uuid.UUID) 
 			&i.CatalogCharacterName,
 			&i.CatalogCharacterImage,
 			&i.CatalogWorkRating,
-			&i.AvatarPoolSlot,
 		); err != nil {
 			return nil, err
 		}
@@ -442,7 +437,7 @@ UPDATE sticker SET
   catalog_character_image = $11,
   updated_at              = now()
 WHERE id = $1
-RETURNING id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating, avatar_pool_slot
+RETURNING id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating
 `
 
 type UpdateStickerDetailsParams struct {
@@ -493,7 +488,6 @@ func (q *Queries) UpdateStickerDetails(ctx context.Context, arg UpdateStickerDet
 		&i.CatalogCharacterName,
 		&i.CatalogCharacterImage,
 		&i.CatalogWorkRating,
-		&i.AvatarPoolSlot,
 	)
 	return i, err
 }

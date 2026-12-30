@@ -52,7 +52,6 @@ type Sticker struct {
 	CatalogCharacterName  model.MultilingualText
 	CatalogCharacterImage string
 	CatalogWorkRating     string
-	AvatarPoolSlot        *int16
 }
 
 type Tag struct {

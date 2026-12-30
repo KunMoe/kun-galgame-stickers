@@ -143,7 +143,7 @@ func (q *Queries) ListCharacters(ctx context.Context, arg ListCharactersParams) 
 }
 
 const listPublishedStickersByCharacter = `-- name: ListPublishedStickersByCharacter :many
-SELECT s.id, s.pack_id, s.position, s.image_hash, s.width, s.height, s.game, s.character_name, s.vndb_id, s.note, s.created_at, s.updated_at, s.catalog_work_id, s.catalog_work_name, s.catalog_character_id, s.catalog_character_name, s.catalog_character_image, s.catalog_work_rating, s.avatar_pool_slot FROM sticker s
+SELECT s.id, s.pack_id, s.position, s.image_hash, s.width, s.height, s.game, s.character_name, s.vndb_id, s.note, s.created_at, s.updated_at, s.catalog_work_id, s.catalog_work_name, s.catalog_character_id, s.catalog_character_name, s.catalog_character_image, s.catalog_work_rating FROM sticker s
 JOIN pack ON pack.id = s.pack_id AND pack.status = 1
 WHERE s.catalog_character_id = $1::bigint
 ORDER BY s.created_at DESC, s.id DESC
@@ -184,7 +184,6 @@ func (q *Queries) ListPublishedStickersByCharacter(ctx context.Context, arg List
 			&i.CatalogCharacterName,
 			&i.CatalogCharacterImage,
 			&i.CatalogWorkRating,
-			&i.AvatarPoolSlot,
 		); err != nil {
 			return nil, err
 		}
