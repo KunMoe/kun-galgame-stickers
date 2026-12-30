@@ -4,7 +4,7 @@
 version: '2'
 sql:
   - engine: postgresql
-    schema: [migrations, internal/platform/sticker/repository/pending]
+    schema: migrations
     queries: internal/platform/sticker/repository/queries
     gen:
       go:
