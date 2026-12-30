@@ -49,7 +49,7 @@ func (q *Queries) LinkSticker(ctx context.Context, arg LinkStickerParams) error 
 
 const listStickersToLink = `-- name: ListStickersToLink :many
 
-SELECT id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating, avatar_pool_slot FROM sticker
+SELECT id, pack_id, position, image_hash, width, height, game, character_name, vndb_id, note, created_at, updated_at, catalog_work_id, catalog_work_name, catalog_character_id, catalog_character_name, catalog_character_image, catalog_work_rating FROM sticker
 WHERE game <> '{}'
   AND ($1::boolean OR catalog_work_id IS NULL)
   AND pack_id IN (
@@ -92,7 +92,6 @@ func (q *Queries) ListStickersToLink(ctx context.Context, arg ListStickersToLink
 			&i.CatalogCharacterName,
 			&i.CatalogCharacterImage,
 			&i.CatalogWorkRating,
-			&i.AvatarPoolSlot,
 		); err != nil {
 			return nil, err
 		}
